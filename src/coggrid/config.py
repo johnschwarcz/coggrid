@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import warnings
 from dataclasses import dataclass, fields, replace
 from typing import Any
@@ -68,6 +69,11 @@ class CogGridConfig:
                 raise ValueError(f"{name} must be a positive int, got {value!r}")
         if self.embedding_dim < self.n_observations:
             raise ValueError(f"embedding_dim ({self.embedding_dim}) must be >= n_observations ({self.n_observations}).")
+        for name in ("likelihood_temp", "likelihood_freq"):
+            value = getattr(self, name)
+            # NaN or inf would give NaN probabilities and beliefs, with nothing louder than NumPy's RuntimeWarnings.
+            if not isinstance(value, (int, float)) or not math.isfinite(value):
+                raise ValueError(f"{name} must be a finite number, got {value!r}")
         if self.likelihood_temp <= 0:
             raise ValueError(f"likelihood_temp must be > 0, got {self.likelihood_temp}")
 

@@ -61,6 +61,14 @@ class TestConfig:
         with pytest.raises(ValueError):
             CogGridConfig(**kwargs)
 
+    @pytest.mark.parametrize("name", ["likelihood_temp", "likelihood_freq"])
+    def test_float_parameters_must_be_finite_numbers(self, name):
+        """NaN or inf would give NaN likelihoods and beliefs; a string would fail only once sampling."""
+        for value in (float("nan"), float("inf"), -float("inf"), np.float64("nan"), "1"):
+            with pytest.raises(ValueError, match=f"{name} must be a finite number"):
+                CogGridConfig(**{name: value})
+        assert getattr(CogGridConfig(**{name: 3}), name) == 3  # an int will do
+
     def test_is_immutable(self):
         cfg = CogGridConfig()
         with pytest.raises(dataclasses.FrozenInstanceError):
