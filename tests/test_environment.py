@@ -588,6 +588,47 @@ class TestReproducibility:
         assert np.array_equal(restored.observations, batch.observations)
         assert np.allclose(restored.joint_likelihood, batch.joint_likelihood)
 
+    def test_numpy_scalars_become_python_numbers(self):
+        """A sweep over ``np.linspace`` or ``np.arange`` hands the config NumPy scalars; it keeps the numbers they hold."""
+        cfg = CogGridConfig(
+            n_vars=np.int64(80), n_contexts=np.arange(4)[3], likelihood_temp=np.float64(1.5),
+            likelihood_freq=np.float32(2.0), allow_repeated_vars=np.bool_(False), seed=np.int64(0),
+        )
+        assert cfg == CogGridConfig(n_vars=80, n_contexts=3, likelihood_temp=1.5, likelihood_freq=2.0, seed=0)
+        for field in dataclasses.fields(cfg):
+            assert not isinstance(getattr(cfg, field.name), np.generic), field.name
+        assert type(cfg.n_held_out_vars) is int
+
+    def test_roundtrip_with_numpy_scalars(self, tmp_path):
+        from coggrid.world import EpisodeBatch
+
+        cfg = SMALL.replace(n_steps=np.int64(5), likelihood_temp=np.float64(1.5), seed=np.int64(3))
+        batch = World(cfg).sample_episodes(4)
+        restored = EpisodeBatch.load(batch.save(tmp_path / "batch"))
+        assert restored.cfg == cfg
+        assert np.array_equal(restored.observations, batch.observations)
+
+    def test_loads_numpy_scalars_saved_by_0_4_0(self, batch, tmp_path):
+        """Under NumPy 2, coggrid 0.4.0 saved them as ``np.int64(15)``, which is not a literal."""
+        from coggrid.world import EpisodeBatch
+
+        path = batch.save(tmp_path / "batch")
+        with np.load(path) as data:
+            arrays = dict(data)
+
+        def load(config):
+            np.savez_compressed(path, **{**arrays, "_config": np.array([config])})
+            return EpisodeBatch.load(path)
+
+        old = (
+            "{'n_vars': np.int64(80), 'n_contexts': 2, 'n_realizations': 6, 'n_observations': 4, 'n_steps': np.int64(15), "
+            "'embedding_dim': 10, 'likelihood_temp': np.float64(2.0), 'likelihood_freq': np.float32(1.0), 'batch_size': 1000, "
+            "'n_held_out_vars': np.int64(8), 'allow_repeated_vars': np.False_, 'seed': np.int64(0)}"
+        )
+        assert load(old).cfg == batch.cfg
+        with pytest.raises(ValueError):  # any other call is still refused
+            load(old.replace("np.int64(80)", "int(80)"))
+
     def test_select_preserves_content(self, batch):
         one = batch.select(3)
         assert len(one) == 1

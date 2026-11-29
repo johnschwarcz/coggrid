@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import warnings
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, fields, replace
 from typing import Any
 
 import numpy as np
@@ -56,6 +56,12 @@ class CogGridConfig:
     seed: int | None = None
 
     def __post_init__(self) -> None:
+        # NumPy scalars (a sweep over np.linspace, say) become the Python numbers they hold: EpisodeBatch.save stores the config's repr,
+        # which has to be a literal, and NumPy 2 writes a scalar as np.float64(1.5).
+        for field in fields(self):
+            value = getattr(self, field.name)
+            if isinstance(value, np.generic):
+                object.__setattr__(self, field.name, value.item())
         for name in ("n_vars", "n_contexts", "n_realizations", "n_observations", "n_steps", "embedding_dim", "batch_size"):
             value = getattr(self, name)
             if not isinstance(value, (int, np.integer)) or value < 1:
