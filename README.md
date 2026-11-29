@@ -277,15 +277,32 @@ Every episode runs `n_steps` steps and ends with `terminated=True`. `truncated` 
 | Argument | Default | Meaning |
 | --- | --- | --- |
 | `cfg` | `None` | The world specification, per the table above. `None` builds a default `CogGridConfig()`. |
-| `world` | `None` | Draw from an existing `World` instead of building one, so several environments share embeddings and therefore the same split. Overrides `cfg`. |
+| `world` | `None` | Draw from an existing `World` instead of building one, so several environments share embeddings and therefore the same split. Overrides `cfg`. To share the world of an environment that has no seed, take it after that environment's first reset (below). |
 | `split` | `"held_out"` | Which variable pool episodes come from — see [Train / held-out splits](#train--held-out-splits). |
 | `reward_mode` | `"terminal"` | `"terminal"` scores only the last step, `"dense"` every step. |
 | `expose_likelihood` | `False` | Put the joint and marginal likelihood tables in `info` — what an ideal-observer baseline needs, and what a learning agent must not see. When `False`, the tables are never built (see [Scaling up](#scaling-up)). |
 | `seed` | `None` | Seeds the episode stream, and the embeddings when the env builds its own world. `None` falls back to `cfg.seed`. |
+| `render_mode` | `None` | Accepted because generic code passes it through `gymnasium.make()` (commonly `render_mode=None`). `None` is the only value: there is nothing to render, and `animate_episode` plays an episode back instead (see [Watching an episode](#watching-an-episode)). |
+
+`reset(seed=s)` reseeds the episode stream. An environment that builds its own world with no seed at all (no `seed`, no
+`cfg.seed`) also draws its embeddings from `s` at its first reset, if that reset is seeded, so `gym.make("CogGrid-v0")`
+followed by `reset(seed=0)` is reproducible; later resets keep the world. So a first reset without a seed, such as the one
+Gymnasium's `check_env` makes, keeps the world built at construction for good: to make such an environment reproducible, pass
+`seed=` to the constructor (`gym.make` forwards it). In an environment that builds its own world with no seed, a seeded first
+reset replaces its `world` (and its `cfg.seed` becomes `s`), so a `World` taken from the environment before it, for example to
+pass as `world=` to a second environment, is no longer the one it draws from. Take the world after that reset, or give the
+first environment a seed. For an environment from `gym.make`, the world is `env.unwrapped.world`: since Gymnasium 1.0 the
+wrappers that `gym.make` adds forward only Gymnasium's own attributes, such as the spaces, `spec` and `np_random`, not the
+environment's, so `env.world` raises `AttributeError`.
+
+A Gymnasium vector environment such as `SyncVectorEnv` seeds its copies `s, s + 1, ...`, which then each get their own
+embeddings, so one variable index means something different in each copy. To share one world across the copies, pass `seed=`
+to the constructor (`gym.make` forwards it) or `world=`; copies that share a constructor seed also serve the same episodes
+until `reset(seed=...)` sets them apart.
 
 ### Batched rollouts
 
-There is no vector environment. Batching is what `World` already does:
+coggrid ships no vector environment of its own: batching is what `World` already does:
 
 ```python
 rollout = world.sample_episodes(4096)      # every episode at once
@@ -334,7 +351,7 @@ configure:
 from coggrid.viz import animate_episode
 
 animate_episode(batch, traces)                            # plays inline
-animate_episode(batch, traces).save("docs/images/episode")   # or write a GIF
+animate_episode(batch, traces).save("figures/episode")    # or write a GIF
 animate_episode(batch, traces).to_html()                  # or a scrub player
 ```
 
@@ -379,8 +396,8 @@ the derived arrays panels keep needing (`joint_grid`, `naive_grid`,
 `observations`, `ctx_vals`, `goal_regret`, `disentanglement`).
 
 ```bash
-python examples/04_figures.py --out docs/images/     # the four static figures
-python examples/05_animation.py --out docs/images/   # an episode played back, as a GIF
+python examples/04_figures.py --out figures/     # the four static figures
+python examples/05_animation.py --out figures/   # an episode played back, as a GIF
 ```
 
 ---
@@ -414,7 +431,8 @@ That last term grows fast, so check before you run:
   peak (approx)       : 41.7 GiB
 ```
 
-A `ResourceWarning` fires when `sample_episodes` builds a joint likelihood above 2 GiB.
+A `coggrid.MemoryWarning` fires when `sample_episodes` builds a joint likelihood above 2 GiB.
+It is a `UserWarning`, so Python shows it by default.
 The observers' log posterior is not checked; `keep_log_posterior=False` holds only a chunk of it at a time.
 
 ---

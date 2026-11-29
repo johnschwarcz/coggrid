@@ -2,13 +2,19 @@
 
 from __future__ import annotations
 
+import math
 import warnings
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, fields, replace
 from typing import Any
 
 import numpy as np
 
-__all__ = ["CogGridConfig"]
+__all__ = ["CogGridConfig", "MemoryWarning"]
+
+
+class MemoryWarning(UserWarning):
+    """Issued by :meth:`CogGridConfig.warn_if_large` before a joint likelihood table that is likely to hurt is built.
+    A ``UserWarning``, so Python shows it by default; ``warnings.simplefilter("ignore", MemoryWarning)`` silences it."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -51,12 +57,28 @@ class CogGridConfig:
     seed: int | None = None
 
     def __post_init__(self) -> None:
+        # NumPy scalars (a sweep over np.linspace, say) become the Python numbers they hold: EpisodeBatch.save stores the config's repr,
+        # which has to be a literal, and NumPy 2 writes a scalar as np.float64(1.5).
+        # float() for a NumPy float, since .item() returns an np.longdouble as it is: no Python type holds one.
+        for field in fields(self):
+            value = getattr(self, field.name)
+            if isinstance(value, np.generic):
+                object.__setattr__(self, field.name, float(value) if isinstance(value, np.floating) else value.item())
         for name in ("n_vars", "n_contexts", "n_realizations", "n_observations", "n_steps", "embedding_dim", "batch_size"):
             value = getattr(self, name)
             if not isinstance(value, (int, np.integer)) or value < 1:
                 raise ValueError(f"{name} must be a positive int, got {value!r}")
         if self.embedding_dim < self.n_observations:
             raise ValueError(f"embedding_dim ({self.embedding_dim}) must be >= n_observations ({self.n_observations}).")
+        for name in ("likelihood_temp", "likelihood_freq"):
+            value = getattr(self, name)
+            # NaN or inf would give NaN probabilities and beliefs, with nothing louder than NumPy's RuntimeWarnings.
+            try:
+                finite = isinstance(value, (int, float)) and math.isfinite(value)
+            except OverflowError:  # an int past the largest float
+                finite = False
+            if not finite:
+                raise ValueError(f"{name} must be a finite number, got {value!r}")
         if self.likelihood_temp <= 0:
             raise ValueError(f"likelihood_temp must be > 0, got {self.likelihood_temp}")
 
@@ -115,10 +137,10 @@ class CogGridConfig:
         )
 
     def warn_if_large(self, batch_size: int | None = None, limit_gib: float = 2.0) -> None:
-        """Emit a ``ResourceWarning`` when the joint table is likely to hurt."""
+        """Emit a :class:`MemoryWarning` when the joint table is likely to hurt."""
         shape = self.joint_likelihood_shape(batch_size)
         if int(np.prod(shape, dtype=np.int64)) * 8 > limit_gib * 1024**3:
-            warnings.warn(f"joint likelihood is large:\n{self.memory_report(batch_size)}.", ResourceWarning, stacklevel=3)
+            warnings.warn(f"joint likelihood is large:\n{self.memory_report(batch_size)}.", MemoryWarning, stacklevel=3)
 
     def rng(self, seed: int | np.random.Generator | None = None) -> np.random.Generator:
         """Build a ``Generator``, preferring an explicit ``seed`` over ``self.seed``."""

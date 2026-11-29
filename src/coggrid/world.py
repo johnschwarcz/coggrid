@@ -30,6 +30,22 @@ def _npz(path: str | Path) -> Path:
     return path if path.suffix == ".npz" else path.with_name(path.name + ".npz")
 
 
+class _NumpyScalars(ast.NodeTransformer):
+    """Turns NumPy 2's scalar reprs, ``np.int64(2)`` or ``np.True_``, back into the literals they hold.
+    coggrid 0.4.0 saved configs that held NumPy scalars that way; any other call is left for ``ast.literal_eval`` to reject."""
+
+    def visit_Call(self, node: ast.Call) -> ast.AST:
+        func = node.func
+        if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name) and func.value.id == "np" and len(node.args) == 1 and not node.keywords:
+            return self.visit(node.args[0])
+        return node
+
+    def visit_Attribute(self, node: ast.Attribute) -> ast.AST:
+        if isinstance(node.value, ast.Name) and node.value.id == "np" and node.attr in ("True_", "False_"):
+            return ast.Constant(node.attr == "True_")
+        return node
+
+
 def _default_embeddings(cfg: CogGridConfig, rng: np.random.Generator) -> tuple[np.ndarray, np.ndarray]:
     keys = likelihood.orthonormal_embeddings(cfg.n_vars, cfg.n_observations, cfg.embedding_dim, rng)
     queries = likelihood.orthonormal_embeddings(cfg.n_vars, cfg.n_observations, cfg.embedding_dim, rng)
@@ -207,8 +223,9 @@ class EpisodeBatch:
             def table(name: str) -> np.ndarray | None:
                 return data[name] if name in data.files else None
 
+            config = _NumpyScalars().visit(ast.parse(str(data["_config"][0]), mode="eval"))
             return cls(
-                cfg=CogGridConfig(**ast.literal_eval(str(data["_config"][0]))),
+                cfg=CogGridConfig(**ast.literal_eval(config)),
                 split=str(data["_split"][0]),  # type: ignore[arg-type]
                 ctx_inds=data["ctx_inds"],
                 goal_ind=data["goal_ind"],

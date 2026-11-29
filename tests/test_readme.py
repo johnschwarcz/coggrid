@@ -99,8 +99,11 @@ def _table_rows(header: str) -> dict[str, str]:
 # --------------------------------------------------------------------------- #
 # the code blocks run
 # --------------------------------------------------------------------------- #
-def test_every_python_block_executes():
+def test_every_python_block_executes(tmp_path, monkeypatch):
     """Run the README top to bottom in one namespace, as a reader would."""
+    # From a scratch directory, so that whatever a block writes (one saves a GIF
+    # under figures/) lands there rather than in the checkout.
+    monkeypatch.chdir(tmp_path)
     # The gym-loop block calls a reader-supplied policy. Supplying a trivial one
     # is better than skipping the block: the loop itself still has to run.
     namespace: dict = {"my_agent": lambda obs: 0}
@@ -215,6 +218,10 @@ def test_expose_likelihood_is_off_by_default():
 
 
 def test_every_referenced_image_exists():
+    # The sdist ships the tests but not docs/images (pyproject.toml), so a
+    # packager running them there has no images to check.
+    if not (README.parent / "docs" / "images").is_dir():
+        pytest.skip("docs/images is not in this tree, as in the sdist")
     for src in re.findall(r'src="([^"]+)"', TEXT):
         local = src.removeprefix(RAW)
         assert local != src or not src.startswith("http"), (

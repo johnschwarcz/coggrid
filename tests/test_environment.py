@@ -61,6 +61,14 @@ class TestConfig:
         with pytest.raises(ValueError):
             CogGridConfig(**kwargs)
 
+    @pytest.mark.parametrize("name", ["likelihood_temp", "likelihood_freq"])
+    def test_float_parameters_must_be_finite_numbers(self, name):
+        """NaN or inf would give NaN likelihoods and beliefs; a string would fail only once sampling."""
+        for value in (float("nan"), float("inf"), -float("inf"), np.float64("nan"), 10**400, "1"):  # 10**400: past the largest float
+            with pytest.raises(ValueError, match=f"{name} must be a finite number"):
+                CogGridConfig(**{name: value})
+        assert getattr(CogGridConfig(**{name: 3}), name) == 3  # an int will do
+
     def test_is_immutable(self):
         cfg = CogGridConfig()
         with pytest.raises(dataclasses.FrozenInstanceError):
@@ -170,6 +178,36 @@ class TestSplits:
             for name in ("ctx_inds", "goal_ind", "ctx_vals", "observations"):
                 assert np.array_equal(getattr(new, name)[kept], getattr(old, name)[kept])
         assert new_world.rng.bit_generator.state == old_world.rng.bit_generator.state
+
+    @pytest.mark.parametrize("split", ["held_out", "train"])
+    @pytest.mark.parametrize("bit_generator", [np.random.PCG64, np.random.SFC64, np.random.MT19937, np.random.Philox])
+    def test_redraws_draw_nothing_from_the_stream(self, bit_generator, split):
+        """Whatever the bit generator, SFC64 included, which cannot jump."""
+        cfg = SMALL.replace(n_contexts=3)
+        old_rng, new_rng = (np.random.Generator(bit_generator(7)) for _ in range(2))
+        old_ctx, old_goal = sample_contexts(cfg.replace(allow_repeated_vars=True), old_rng, split, 1000)
+        new_ctx, new_goal = sample_contexts(cfg, new_rng, split, 1000)
+        kept = ~(old_ctx[:, 1:] == old_ctx[:, :-1]).any(axis=1)  # the rows come sorted
+        assert 0 < kept.sum() < kept.size
+        assert np.array_equal(new_ctx[kept], old_ctx[kept]) and np.array_equal(new_goal[kept], old_goal[kept])
+        assert new_rng.random() == old_rng.random()
+
+    def test_redraws_do_not_replay_an_earlier_call(self):
+        """Each call redraws from a fresh stream, however little the main stream moved in between.
+
+        coggrid 0.4.0 redrew from a fixed jump ahead of the stream's position, so a call made once the stream had
+        moved on by whole redraws replayed the previous call's redraws, shifted by as many rows.
+        """
+        from coggrid.sampling import _redraw_repeats
+
+        held_out, train = np.arange(50), np.arange(50, 500)
+        rng = np.random.default_rng(0)
+        first, second = np.zeros((2, 200, 10), dtype=np.int64)  # every row repeats a variable
+        _redraw_repeats(first, "held_out", held_out, train, rng)
+        rng.random(10 * held_out.size)  # ten redraws' worth: each takes one number per held-out variable
+        _redraw_repeats(second, "held_out", held_out, train, rng)
+        assert (first[:, 1:] != first[:, :1]).all() and (second[:, 1:] != second[:, :1]).all()
+        assert not (first[10:] == second[:-10]).all(axis=1).any()
 
     @pytest.mark.parametrize("split", ["held_out", "train"])
     def test_redrawn_episodes_follow_the_conditional_law(self, split):
@@ -447,7 +485,8 @@ class TestFactorizationRegret:
         others' do not, which the joint observer computes two ways.
         """
         cfg = SMALL.replace(n_contexts=n_contexts, n_steps=n_steps)
-        batch = World(cfg).sample_episodes(4, rng=3)
+        # A seed whose four episodes reach each of those regimes, at 2 contexts and at 3.
+        batch = World(cfg).sample_episodes(4, rng=13)
         traces = run_observers(batch)
         joint, naive = traces["joint"], traces["naive"]
         log_p, log_q = self._log_goal_beliefs(batch)
@@ -588,6 +627,48 @@ class TestReproducibility:
         assert np.array_equal(restored.observations, batch.observations)
         assert np.allclose(restored.joint_likelihood, batch.joint_likelihood)
 
+    def test_numpy_scalars_become_python_numbers(self):
+        """A sweep over ``np.linspace`` or ``np.arange`` hands the config NumPy scalars; it keeps the numbers they hold."""
+        cfg = CogGridConfig(
+            n_vars=np.int64(80), n_contexts=np.arange(4)[3], likelihood_temp=np.float64(1.5),
+            likelihood_freq=np.float32(2.0), allow_repeated_vars=np.bool_(False), seed=np.int64(0),
+        )
+        assert cfg == CogGridConfig(n_vars=80, n_contexts=3, likelihood_temp=1.5, likelihood_freq=2.0, seed=0)
+        for field in dataclasses.fields(cfg):
+            assert not isinstance(getattr(cfg, field.name), np.generic), field.name
+        assert type(cfg.n_held_out_vars) is int
+        assert type(CogGridConfig(likelihood_temp=np.longdouble(1.5)).likelihood_temp) is float  # which .item() leaves as it is
+
+    def test_roundtrip_with_numpy_scalars(self, tmp_path):
+        from coggrid.world import EpisodeBatch
+
+        cfg = SMALL.replace(n_steps=np.int64(5), likelihood_temp=np.float64(1.5), seed=np.int64(3))
+        batch = World(cfg).sample_episodes(4)
+        restored = EpisodeBatch.load(batch.save(tmp_path / "batch"))
+        assert restored.cfg == cfg
+        assert np.array_equal(restored.observations, batch.observations)
+
+    def test_loads_numpy_scalars_saved_by_0_4_0(self, batch, tmp_path):
+        """Under NumPy 2, coggrid 0.4.0 saved them as ``np.int64(15)``, which is not a literal."""
+        from coggrid.world import EpisodeBatch
+
+        path = batch.save(tmp_path / "batch")
+        with np.load(path) as data:
+            arrays = dict(data)
+
+        def load(config):
+            np.savez_compressed(path, **{**arrays, "_config": np.array([config])})
+            return EpisodeBatch.load(path)
+
+        old = (
+            "{'n_vars': np.int64(80), 'n_contexts': 2, 'n_realizations': 6, 'n_observations': 4, 'n_steps': np.int64(15), "
+            "'embedding_dim': 10, 'likelihood_temp': np.float64(2.0), 'likelihood_freq': np.float32(1.0), 'batch_size': 1000, "
+            "'n_held_out_vars': np.int64(8), 'allow_repeated_vars': np.False_, 'seed': np.int64(0)}"
+        )
+        assert load(old).cfg == batch.cfg
+        with pytest.raises(ValueError):  # any other call is still refused
+            load(old.replace("np.int64(80)", "int(80)"))
+
     def test_select_preserves_content(self, batch):
         one = batch.select(3)
         assert len(one) == 1
@@ -616,10 +697,34 @@ class TestGymEnv:
 
         check_env(CogGridEnv(SMALL, expose_likelihood=expose_likelihood, seed=0), skip_render_check=True)
 
+    def test_gym_make_with_render_mode_none(self):
+        """Generic training scripts pass ``render_mode=None``; any other mode is refused, since nothing is drawn."""
+        import gymnasium as gym
+        from gymnasium.envs.registration import EnvSpec
+
+        # The spec register() adds, without touching the global registry.
+        spec = EnvSpec("CogGrid-v0", entry_point="coggrid.env:CogGridEnv")
+        env = gym.make(spec, cfg=SMALL, seed=0, render_mode=None)
+        assert env.render_mode is None and env.unwrapped.metadata["render_modes"] == []
+        assert env.observation_space.contains(env.reset()[0])
+        with pytest.raises(ValueError, match="render_mode"):
+            CogGridEnv(SMALL, render_mode="human")
+
     def test_np_random_does_not_replay_the_episode_stream(self):
         env = CogGridEnv(SMALL)
         env.reset(seed=5)
         assert env.np_random.random() != np.random.default_rng(5).random()
+
+    def test_np_random_seed_reports_the_seed(self):
+        """Gymnasium 1.0 added ``np_random_seed``, which reads -1, unknown, unless reset records the seed."""
+        if not hasattr(CogGridEnv, "np_random_seed"):
+            pytest.skip("Gymnasium < 1.0 has no np_random_seed")
+        env = CogGridEnv(SMALL)
+        env.reset(seed=42)
+        assert env.np_random_seed == 42
+        env.reset(seed=np.int64(7))
+        env.reset()
+        assert env.np_random_seed == 7 and type(env.np_random_seed) is int
 
     def test_step_before_reset_raises(self):
         with pytest.raises(RuntimeError, match="reset"):
@@ -630,6 +735,21 @@ class TestGymEnv:
         env.reset()
         with pytest.raises(ValueError, match="Discrete"):
             env.step(SMALL.n_realizations)
+
+    @pytest.mark.parametrize("action", [2.7, 2.0, np.float64(1.0), "2", np.array([1])])
+    def test_rejects_a_non_integer_action(self, action):
+        """Refused rather than truncated: ``int(2.7)`` would score a guess of 2."""
+        env = CogGridEnv(SMALL, seed=0)
+        env.reset()
+        with pytest.raises(TypeError, match="action must be an integer"):
+            env.step(action)
+        assert env.step(1)[4]["step"] == 1  # the refused action did not count as a step
+
+    @pytest.mark.parametrize("action", [1, np.int64(1), np.uint8(1), np.array(1)])
+    def test_accepts_any_integer_action(self, action):
+        env = CogGridEnv(SMALL, seed=0)
+        env.reset()
+        assert env.step(action)[4]["step"] == 1
 
     def test_perfect_agent_scores_every_dense_step(self):
         env = CogGridEnv(SMALL, reward_mode="dense", seed=0)
@@ -649,6 +769,81 @@ class TestGymEnv:
         b = CogGridEnv(SMALL).reset(seed=np.int64(5))[0]  # a numpy integer seeds the same way
         assert np.array_equal(a["observation"], b["observation"])
         assert np.array_equal(a["ctx_inds"], b["ctx_inds"])
+
+    def test_seeded_reset_makes_an_unseeded_env_reproducible(self):
+        """``gym.make("CogGrid-v0")`` then ``reset(seed=0)``: the first reset draws the world from that seed too."""
+        cfg = SMALL.replace(seed=None)
+
+        def rollout(env):
+            seen = []
+            for episode in range(3):  # a seeded reset, then two that carry on from it
+                seen.append(env.reset(seed=0 if episode == 0 else None))
+                seen.extend(env.step(1)[::4] for _ in range(cfg.n_steps))  # (observation, info)
+            return seen
+
+        a, b = (CogGridEnv(cfg, expose_likelihood=True) for _ in range(2))
+        for (obs_a, info_a), (obs_b, info_b) in zip(rollout(a), rollout(b), strict=True):
+            for key in obs_a:
+                assert np.array_equal(obs_a[key], obs_b[key]), key
+            for key in info_a:  # p_obs__vals, joint_likelihood and marginal_likelihood among them
+                assert np.array_equal(info_a[key], info_b[key]), key
+        # The world a constructor seed would have given.
+        assert np.array_equal(a.world.keys, CogGridEnv(cfg, seed=0).world.keys)
+
+    def test_only_a_first_seeded_reset_draws_the_world(self):
+        cfg = SMALL.replace(seed=None)
+        env = CogGridEnv(cfg)
+        env.reset(seed=3)
+        world = env.world
+        env.reset(seed=4)
+        assert env.world is world and env.cfg.seed == 3
+        late = CogGridEnv(cfg)
+        unseeded = late.world
+        late.reset()
+        late.reset(seed=3)  # episodes have come from the unseeded world, so it stays
+        assert late.world is unseeded
+        for env in (CogGridEnv(SMALL), CogGridEnv(cfg, seed=5), CogGridEnv(world=World(cfg))):
+            given = env.world  # a seed, or a world, from the start
+            env.reset(seed=3)
+            assert env.world is given
+
+    def test_a_world_taken_after_the_first_seeded_reset_is_shared(self):
+        """The order the README gives: that reset replaces the world, so one taken before it is left behind."""
+        cfg = SMALL.replace(seed=None)
+        train = CogGridEnv(cfg, split="train")
+        early = CogGridEnv(world=train.world)  # too soon
+        train.reset(seed=0)
+        held_out = CogGridEnv(world=train.world)
+        held_out.reset(seed=1)
+        train.reset(seed=2)
+        assert held_out.world is train.world and np.array_equal(held_out.world.keys, train.world.keys)
+        assert early.world is not train.world
+
+    def test_a_constructor_seed_shares_one_world_across_vector_copies(self):
+        """A vector env seeds its copies 0, 1, 2: each draws its own world, unless the constructor fixed one."""
+        from gymnasium.vector import SyncVectorEnv
+
+        cfg = SMALL.replace(seed=None)
+        apart = SyncVectorEnv([lambda: CogGridEnv(cfg)] * 3)
+        shared = SyncVectorEnv([lambda: CogGridEnv(cfg, seed=7)] * 3)
+        keys = []
+        for envs in (apart, shared):
+            envs.reset(seed=0)
+            keys.append([env.unwrapped.world.keys for env in envs.envs])
+        assert not np.array_equal(keys[0][0], keys[0][1])
+        assert all(np.array_equal(keys[1][0], k) for k in keys[1][1:])
+
+    @pytest.mark.filterwarnings("error")
+    def test_an_unseeded_env_passes_gymnasiums_env_checker(self):
+        """A world drawn by a first seeded reset passes the checker, whose own first reset has no seed."""
+        from gymnasium.utils.env_checker import check_env
+
+        env = CogGridEnv(SMALL.replace(seed=None))
+        env.reset(seed=0)
+        world = env.world
+        assert world.cfg.seed == 0  # drawn by that reset
+        check_env(env, skip_render_check=True)
+        assert env.world is world  # the checker's seeded resets keep it
 
     def test_env_episode_is_scoreable(self):
         """The episode an agent saw can be handed straight to an observer."""

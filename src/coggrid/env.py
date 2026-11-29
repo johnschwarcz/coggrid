@@ -18,6 +18,7 @@ If you want the batch directly, call :meth:`~coggrid.World.sample_episodes`.
 
 from __future__ import annotations
 
+import operator
 from typing import Any, Literal
 
 import numpy as np
@@ -40,12 +41,22 @@ class CogGridEnv(Env):
     ----------
     cfg: A :class:`CogGridConfig`, or ``None`` for the defaults.
     world: An existing :class:`World` to draw from, so that several environments share embeddings. If given, ``cfg`` is ignored.
+        To share the world of an environment that has no seed, take it after that environment's first reset (see ``seed``).
     split: Which variable pool episodes are drawn from, ``"held_out"`` or ``"train"``.
     reward_mode: ``"terminal"`` (reward on the last step only) or ``"dense"`` (every step).
     expose_likelihood: If ``True``, ``info`` carries the current episode's joint and marginal likelihood tables.
         Off by default, and then the tables are never built.
     seed: Seed for the episode stream, and for the embeddings when no ``world`` is given.
         ``None`` falls back to ``cfg.seed``.
+        If the environment builds its world with neither, its first reset, if that is ``reset(seed=s)``, draws the embeddings from ``s`` too,
+        so that ``gym.make("CogGrid-v0")`` then ``reset(seed=0)`` is reproducible; later resets keep the world. So does every reset after
+        an unseeded first one (``gymnasium.utils.env_checker.check_env`` makes one): pass ``seed`` to make such an environment reproducible.
+        In an environment that builds its own world with no seed, a seeded first reset replaces the ``world`` attribute (and ``cfg.seed`` becomes ``s``), so a world taken from the environment before it,
+        to pass as ``world`` to a second environment, say, is no longer the one it draws from: take it after that reset, or give the first environment a seed.
+        A Gymnasium vector environment seeds its copies ``s, s + 1, ...``, which then each get their own embeddings, so a variable index means something different in each:
+        pass ``seed`` (``gym.make`` forwards it) or ``world`` to share one world across the copies.
+    render_mode: Accepted because generic code passes it through Gymnasium's ``make()`` (commonly ``render_mode=None``); ``None`` is the only value, since there is nothing to render.
+        :func:`~coggrid.viz.animate_episode` plays an episode back instead.
 
     >>> env = CogGridEnv(seed=0)
     >>> obs, info = env.reset()
@@ -57,9 +68,16 @@ class CogGridEnv(Env):
     True
     """
 
-    def __init__(self, cfg: CogGridConfig | None = None, *, world: World | None = None, split: Split = "held_out", reward_mode: RewardMode = "terminal", expose_likelihood: bool = False, seed: int | None = None) -> None:
+    metadata: dict[str, Any] = {"render_modes": []}
+
+    def __init__(self, cfg: CogGridConfig | None = None, *, world: World | None = None, split: Split = "held_out", reward_mode: RewardMode = "terminal", expose_likelihood: bool = False, seed: int | None = None, render_mode: str | None = None) -> None:
         if reward_mode not in ("dense", "terminal"):
             raise ValueError(f"reward_mode must be 'dense' or 'terminal', got {reward_mode!r}")
+        if render_mode is not None:
+            raise ValueError(f"render_mode must be None, since CogGridEnv has nothing to render (animate_episode plays an episode back), got {render_mode!r}")
+        self.render_mode = render_mode
+        # A world built here with no seed at all is drawn again from the first reset's seed, if it has one.
+        self._reseed_world = world is None and seed is None and (cfg is None or cfg.seed is None)
         if world is None:
             cfg = CogGridConfig() if cfg is None else cfg
             world = World(cfg if seed is None else cfg.replace(seed=seed))
@@ -83,13 +101,21 @@ class CogGridEnv(Env):
         self._t = 0
 
     def reset(self, *, seed: int | None = None, options: dict[str, Any] | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
-        """Start the next episode. Returns ``(observation, info)``. ``options`` is accepted for the Gymnasium API and ignored."""
+        """Start the next episode. Returns ``(observation, info)``. ``options`` is accepted for the Gymnasium API and ignored.
+        ``seed`` reseeds the episode stream, and, on the first reset of an environment that builds its own world with no seed, the world (see the class)."""
         if seed is not None:
             seed_seq = np.random.SeedSequence(seed)  # validates the seed before anything changes
+            if self._reseed_world:
+                # Nothing has been drawn from the unseeded world yet, so the embeddings can come from this seed too, as from a constructor seed.
+                self.world = World(self.cfg.replace(seed=seed))
+                self.cfg = self.world.cfg
             self._stream = np.random.default_rng(seed_seq)
             # Gymnasium's np_random, from a spawned child: reproducible from the seed, yet not a replay of the episodes' draws.
             self.np_random = np.random.default_rng(seed_seq.spawn(1)[0])
+            if hasattr(Env, "_np_random_seed"):  # Gymnasium >= 1.0: setting np_random marked np_random_seed unknown (-1)
+                self._np_random_seed = int(seed) if isinstance(seed, (int, np.integer)) else -1
             self._buffer = None
+        self._reseed_world = False
         if self._buffer is None or self._cursor >= len(self._buffer):
             # The same episodes either way: the tables are built only to be exposed.
             self._buffer = self.world.sample_episodes(split=self.split, rng=self._stream, expose_likelihood=self.expose_likelihood)
@@ -104,10 +130,14 @@ class CogGridEnv(Env):
 
         Returns Gymnasium's ``(observation, reward, terminated, truncated, info)``.
         ``truncated`` is always ``False``, since every episode runs its full ``n_steps``.
+        ``action`` must be an integer, Python's or NumPy's (a 0-d integer array will do): ``2.7`` is refused, not truncated to ``2``.
         """
         if self._episode is None:
             raise RuntimeError("call reset() before step()")
-        action = int(action)
+        try:
+            action = operator.index(action)
+        except TypeError:
+            raise TypeError(f"action must be an integer, got {action!r}") from None
         if not 0 <= action < self.cfg.n_realizations:
             raise ValueError(f"action {action} outside Discrete({self.cfg.n_realizations})")
         correct = action == int(self._episode.goal_val[0])
