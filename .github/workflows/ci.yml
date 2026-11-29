@@ -6,6 +6,10 @@ on:
   pull_request:
   workflow_dispatch:
 
+# The jobs only read the repository, so the token may only read it.
+permissions:
+  contents: read
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -20,8 +24,7 @@ jobs:
         python-version: ["3.10", "3.11", "3.12", "3.13", "3.14", "3.15"]
         os: [ubuntu-latest]
         include:
-          # One run each on macOS and Windows: the figures touch matplotlib
-          # backends and the checkpoint reader touches byte order.
+          # One run each on macOS and Windows: the figures touch matplotlib backends.
           - python-version: "3.12"
             os: macos-latest
           - python-version: "3.12"
