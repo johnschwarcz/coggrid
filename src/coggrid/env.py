@@ -18,6 +18,7 @@ If you want the batch directly, call :meth:`~coggrid.World.sample_episodes`.
 
 from __future__ import annotations
 
+import operator
 from typing import Any, Literal
 
 import numpy as np
@@ -113,10 +114,14 @@ class CogGridEnv(Env):
 
         Returns Gymnasium's ``(observation, reward, terminated, truncated, info)``.
         ``truncated`` is always ``False``, since every episode runs its full ``n_steps``.
+        ``action`` must be an integer, Python's or NumPy's (a 0-d integer array will do): ``2.7`` is refused, not truncated to ``2``.
         """
         if self._episode is None:
             raise RuntimeError("call reset() before step()")
-        action = int(action)
+        try:
+            action = operator.index(action)
+        except TypeError:
+            raise TypeError(f"action must be an integer, got {action!r}") from None
         if not 0 <= action < self.cfg.n_realizations:
             raise ValueError(f"action {action} outside Discrete({self.cfg.n_realizations})")
         correct = action == int(self._episode.goal_val[0])

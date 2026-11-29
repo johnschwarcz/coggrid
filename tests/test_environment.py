@@ -696,6 +696,21 @@ class TestGymEnv:
         with pytest.raises(ValueError, match="Discrete"):
             env.step(SMALL.n_realizations)
 
+    @pytest.mark.parametrize("action", [2.7, 2.0, np.float64(1.0), "2", np.array([1])])
+    def test_rejects_a_non_integer_action(self, action):
+        """Refused rather than truncated: ``int(2.7)`` would score a guess of 2."""
+        env = CogGridEnv(SMALL, seed=0)
+        env.reset()
+        with pytest.raises(TypeError, match="action must be an integer"):
+            env.step(action)
+        assert env.step(1)[4]["step"] == 1  # the refused action did not count as a step
+
+    @pytest.mark.parametrize("action", [1, np.int64(1), np.uint8(1), np.array(1)])
+    def test_accepts_any_integer_action(self, action):
+        env = CogGridEnv(SMALL, seed=0)
+        env.reset()
+        assert env.step(action)[4]["step"] == 1
+
     def test_perfect_agent_scores_every_dense_step(self):
         env = CogGridEnv(SMALL, reward_mode="dense", seed=0)
         _, info = env.reset()
