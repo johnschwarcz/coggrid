@@ -54,7 +54,7 @@ class CogGridEnv(Env):
         to pass as ``world`` to a second environment, say, is no longer the one it draws from: take it after that reset, or give the first environment a seed.
         A Gymnasium vector environment seeds its copies ``s, s + 1, ...``, which then each get their own embeddings, so a variable index means something different in each:
         pass ``seed`` (``gym.make`` forwards it) or ``world`` to share one world across the copies.
-    render_mode: Accepted because Gymnasium's ``make()`` passes it; ``None`` is the only value, since there is nothing to render.
+    render_mode: Accepted because generic code passes it through Gymnasium's ``make()`` (commonly ``render_mode=None``); ``None`` is the only value, since there is nothing to render.
         :func:`~coggrid.viz.animate_episode` plays an episode back instead.
 
     >>> env = CogGridEnv(seed=0)
