@@ -675,6 +675,17 @@ class TestGymEnv:
         env.reset(seed=5)
         assert env.np_random.random() != np.random.default_rng(5).random()
 
+    def test_np_random_seed_reports_the_seed(self):
+        """Gymnasium 1.0 added ``np_random_seed``, which reads -1, unknown, unless reset records the seed."""
+        if not hasattr(CogGridEnv, "np_random_seed"):
+            pytest.skip("Gymnasium < 1.0 has no np_random_seed")
+        env = CogGridEnv(SMALL)
+        env.reset(seed=42)
+        assert env.np_random_seed == 42
+        env.reset(seed=np.int64(7))
+        env.reset()
+        assert env.np_random_seed == 7 and type(env.np_random_seed) is int
+
     def test_step_before_reset_raises(self):
         with pytest.raises(RuntimeError, match="reset"):
             CogGridEnv(SMALL).step(0)

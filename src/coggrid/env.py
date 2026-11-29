@@ -96,6 +96,8 @@ class CogGridEnv(Env):
             self._stream = np.random.default_rng(seed_seq)
             # Gymnasium's np_random, from a spawned child: reproducible from the seed, yet not a replay of the episodes' draws.
             self.np_random = np.random.default_rng(seed_seq.spawn(1)[0])
+            if hasattr(Env, "_np_random_seed"):  # Gymnasium >= 1.0: setting np_random marked np_random_seed unknown (-1)
+                self._np_random_seed = int(seed) if isinstance(seed, (int, np.integer)) else -1
             self._buffer = None
         if self._buffer is None or self._cursor >= len(self._buffer):
             # The same episodes either way: the tables are built only to be exposed.
