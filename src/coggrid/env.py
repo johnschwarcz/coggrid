@@ -41,6 +41,7 @@ class CogGridEnv(Env):
     ----------
     cfg: A :class:`CogGridConfig`, or ``None`` for the defaults.
     world: An existing :class:`World` to draw from, so that several environments share embeddings. If given, ``cfg`` is ignored.
+        To share the world of an environment that has no seed, take it after that environment's first seeded reset (see ``seed``).
     split: Which variable pool episodes are drawn from, ``"held_out"`` or ``"train"``.
     reward_mode: ``"terminal"`` (reward on the last step only) or ``"dense"`` (every step).
     expose_likelihood: If ``True``, ``info`` carries the current episode's joint and marginal likelihood tables.
@@ -49,6 +50,8 @@ class CogGridEnv(Env):
         ``None`` falls back to ``cfg.seed``.
         If the environment builds its world with neither, a first reset that has a seed, ``reset(seed=s)``, draws the embeddings from ``s`` too,
         so that ``gym.make("CogGrid-v0")`` then ``reset(seed=0)`` is reproducible; later resets keep the world.
+        That reset replaces the ``world`` attribute (and ``cfg.seed`` becomes ``s``), so a world taken from the environment before it,
+        to pass as ``world`` to a second environment, say, is no longer the one it draws from: take it after that reset, or give the first environment a seed.
         A Gymnasium vector environment seeds its copies ``s, s + 1, ...``, which then each get their own embeddings, so a variable index means something different in each:
         pass ``seed`` (``gym.make`` forwards it) or ``world`` to share one world across the copies.
     render_mode: Accepted because Gymnasium's ``make()`` passes it; ``None`` is the only value, since there is nothing to render.

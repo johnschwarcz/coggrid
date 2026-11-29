@@ -806,6 +806,18 @@ class TestGymEnv:
             env.reset(seed=3)
             assert env.world is given
 
+    def test_a_world_taken_after_the_first_seeded_reset_is_shared(self):
+        """The order the README gives: that reset replaces the world, so one taken before it is left behind."""
+        cfg = SMALL.replace(seed=None)
+        train = CogGridEnv(cfg, split="train")
+        early = CogGridEnv(world=train.world)  # too soon
+        train.reset(seed=0)
+        held_out = CogGridEnv(world=train.world)
+        held_out.reset(seed=1)
+        train.reset(seed=2)
+        assert held_out.world is train.world and np.array_equal(held_out.world.keys, train.world.keys)
+        assert early.world is not train.world
+
     def test_a_constructor_seed_shares_one_world_across_vector_copies(self):
         """A vector env seeds its copies 0, 1, 2: each draws its own world, unless the constructor fixed one."""
         from gymnasium.vector import SyncVectorEnv
