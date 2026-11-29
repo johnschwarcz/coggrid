@@ -218,6 +218,10 @@ def test_expose_likelihood_is_off_by_default():
 
 
 def test_every_referenced_image_exists():
+    # The sdist ships the tests but not docs/images (pyproject.toml), so a
+    # packager running them there has no images to check.
+    if not (README.parent / "docs" / "images").is_dir():
+        pytest.skip("docs/images is not in this tree, as in the sdist")
     for src in re.findall(r'src="([^"]+)"', TEXT):
         local = src.removeprefix(RAW)
         assert local != src or not src.startswith("http"), (
