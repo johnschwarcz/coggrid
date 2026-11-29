@@ -387,8 +387,8 @@ the derived arrays panels keep needing (`joint_grid`, `naive_grid`,
 `observations`, `ctx_vals`, `goal_regret`, `disentanglement`).
 
 ```bash
-python examples/04_figures.py --out docs/images/     # the four static figures
-python examples/05_animation.py --out docs/images/   # an episode played back, as a GIF
+python examples/04_figures.py --out figures/     # the four static figures
+python examples/05_animation.py --out figures/   # an episode played back, as a GIF
 ```
 
 ---
