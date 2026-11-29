@@ -657,6 +657,19 @@ class TestGymEnv:
 
         check_env(CogGridEnv(SMALL, expose_likelihood=expose_likelihood, seed=0), skip_render_check=True)
 
+    def test_gym_make_with_render_mode_none(self):
+        """Generic training scripts pass ``render_mode=None``; any other mode is refused, since nothing is drawn."""
+        import gymnasium as gym
+        from gymnasium.envs.registration import EnvSpec
+
+        # The spec register() adds, without touching the global registry.
+        spec = EnvSpec("CogGrid-v0", entry_point="coggrid.env:CogGridEnv")
+        env = gym.make(spec, cfg=SMALL, seed=0, render_mode=None)
+        assert env.render_mode is None and env.unwrapped.metadata["render_modes"] == []
+        assert env.observation_space.contains(env.reset()[0])
+        with pytest.raises(ValueError, match="render_mode"):
+            CogGridEnv(SMALL, render_mode="human")
+
     def test_np_random_does_not_replay_the_episode_stream(self):
         env = CogGridEnv(SMALL)
         env.reset(seed=5)

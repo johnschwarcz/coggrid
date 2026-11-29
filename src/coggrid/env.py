@@ -46,6 +46,8 @@ class CogGridEnv(Env):
         Off by default, and then the tables are never built.
     seed: Seed for the episode stream, and for the embeddings when no ``world`` is given.
         ``None`` falls back to ``cfg.seed``.
+    render_mode: Accepted because Gymnasium's ``make()`` passes it; ``None`` is the only value, since there is nothing to render.
+        :func:`~coggrid.viz.animate_episode` plays an episode back instead.
 
     >>> env = CogGridEnv(seed=0)
     >>> obs, info = env.reset()
@@ -57,9 +59,14 @@ class CogGridEnv(Env):
     True
     """
 
-    def __init__(self, cfg: CogGridConfig | None = None, *, world: World | None = None, split: Split = "held_out", reward_mode: RewardMode = "terminal", expose_likelihood: bool = False, seed: int | None = None) -> None:
+    metadata: dict[str, Any] = {"render_modes": []}
+
+    def __init__(self, cfg: CogGridConfig | None = None, *, world: World | None = None, split: Split = "held_out", reward_mode: RewardMode = "terminal", expose_likelihood: bool = False, seed: int | None = None, render_mode: str | None = None) -> None:
         if reward_mode not in ("dense", "terminal"):
             raise ValueError(f"reward_mode must be 'dense' or 'terminal', got {reward_mode!r}")
+        if render_mode is not None:
+            raise ValueError(f"render_mode must be None, since CogGridEnv has nothing to render (animate_episode plays an episode back), got {render_mode!r}")
+        self.render_mode = render_mode
         if world is None:
             cfg = CogGridConfig() if cfg is None else cfg
             world = World(cfg if seed is None else cfg.replace(seed=seed))

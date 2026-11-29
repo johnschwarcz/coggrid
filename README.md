@@ -282,6 +282,7 @@ Every episode runs `n_steps` steps and ends with `terminated=True`. `truncated` 
 | `reward_mode` | `"terminal"` | `"terminal"` scores only the last step, `"dense"` every step. |
 | `expose_likelihood` | `False` | Put the joint and marginal likelihood tables in `info` — what an ideal-observer baseline needs, and what a learning agent must not see. When `False`, the tables are never built (see [Scaling up](#scaling-up)). |
 | `seed` | `None` | Seeds the episode stream, and the embeddings when the env builds its own world. `None` falls back to `cfg.seed`. |
+| `render_mode` | `None` | Accepted because `gymnasium.make()` passes it. `None` is the only value: there is nothing to render, and `animate_episode` plays an episode back instead (see [Watching an episode](#watching-an-episode)). |
 
 ### Batched rollouts
 
