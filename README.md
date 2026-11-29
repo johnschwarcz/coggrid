@@ -286,13 +286,16 @@ Every episode runs `n_steps` steps and ends with `terminated=True`. `truncated` 
 
 `reset(seed=s)` reseeds the episode stream. An environment that builds its own world with no seed at all (no `seed`, no `cfg.seed`)
 also draws its embeddings from `s` at its first reset, if that reset is seeded, so `gym.make("CogGrid-v0")` followed by
-`reset(seed=0)` is reproducible; later resets keep the world. That reset replaces `env.world` (and `env.cfg.seed` becomes `s`),
-so a `World` taken from the environment before it, for example to pass as `world=` to a second environment, is no longer the
-one it draws from. Take `env.world` after that reset, or give the first environment a seed.
-A Gymnasium vector environment such as `SyncVectorEnv` seeds its
-copies `s, s + 1, ...`, which then each get their own embeddings, so one variable index means something different in each copy. To share one world across the
-copies, pass `seed=` to the constructor (`gym.make` forwards it) or `world=`; copies that share a constructor seed also serve the
-same episodes until `reset(seed=...)` sets them apart.
+`reset(seed=0)` is reproducible; later resets keep the world. That reset replaces the environment's `world` (and its `cfg.seed`
+becomes `s`), so a `World` taken from the environment before it, for example to pass as `world=` to a second environment, is
+no longer the one it draws from. Take the world after that reset, or give the first environment a seed. For an environment
+from `gym.make`, the world is `env.unwrapped.world`: since Gymnasium 1.0 the wrappers that `gym.make` adds do not pass
+attribute lookups through, so `env.world` raises `AttributeError`.
+
+A Gymnasium vector environment such as `SyncVectorEnv` seeds its copies `s, s + 1, ...`, which then each get their own
+embeddings, so one variable index means something different in each copy. To share one world across the copies, pass `seed=`
+to the constructor (`gym.make` forwards it) or `world=`; copies that share a constructor seed also serve the same episodes
+until `reset(seed=...)` sets them apart.
 
 ### Batched rollouts
 
