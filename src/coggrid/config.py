@@ -59,10 +59,11 @@ class CogGridConfig:
     def __post_init__(self) -> None:
         # NumPy scalars (a sweep over np.linspace, say) become the Python numbers they hold: EpisodeBatch.save stores the config's repr,
         # which has to be a literal, and NumPy 2 writes a scalar as np.float64(1.5).
+        # float() for a NumPy float, since .item() returns an np.longdouble as it is: no Python type holds one.
         for field in fields(self):
             value = getattr(self, field.name)
             if isinstance(value, np.generic):
-                object.__setattr__(self, field.name, value.item())
+                object.__setattr__(self, field.name, float(value) if isinstance(value, np.floating) else value.item())
         for name in ("n_vars", "n_contexts", "n_realizations", "n_observations", "n_steps", "embedding_dim", "batch_size"):
             value = getattr(self, name)
             if not isinstance(value, (int, np.integer)) or value < 1:
@@ -72,7 +73,11 @@ class CogGridConfig:
         for name in ("likelihood_temp", "likelihood_freq"):
             value = getattr(self, name)
             # NaN or inf would give NaN probabilities and beliefs, with nothing louder than NumPy's RuntimeWarnings.
-            if not isinstance(value, (int, float)) or not math.isfinite(value):
+            try:
+                finite = isinstance(value, (int, float)) and math.isfinite(value)
+            except OverflowError:  # an int past the largest float
+                finite = False
+            if not finite:
                 raise ValueError(f"{name} must be a finite number, got {value!r}")
         if self.likelihood_temp <= 0:
             raise ValueError(f"likelihood_temp must be > 0, got {self.likelihood_temp}")

@@ -64,7 +64,7 @@ class TestConfig:
     @pytest.mark.parametrize("name", ["likelihood_temp", "likelihood_freq"])
     def test_float_parameters_must_be_finite_numbers(self, name):
         """NaN or inf would give NaN likelihoods and beliefs; a string would fail only once sampling."""
-        for value in (float("nan"), float("inf"), -float("inf"), np.float64("nan"), "1"):
+        for value in (float("nan"), float("inf"), -float("inf"), np.float64("nan"), 10**400, "1"):  # 10**400: past the largest float
             with pytest.raises(ValueError, match=f"{name} must be a finite number"):
                 CogGridConfig(**{name: value})
         assert getattr(CogGridConfig(**{name: 3}), name) == 3  # an int will do
@@ -637,6 +637,7 @@ class TestReproducibility:
         for field in dataclasses.fields(cfg):
             assert not isinstance(getattr(cfg, field.name), np.generic), field.name
         assert type(cfg.n_held_out_vars) is int
+        assert type(CogGridConfig(likelihood_temp=np.longdouble(1.5)).likelihood_temp) is float  # which .item() leaves as it is
 
     def test_roundtrip_with_numpy_scalars(self, tmp_path):
         from coggrid.world import EpisodeBatch
