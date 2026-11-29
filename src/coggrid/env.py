@@ -41,16 +41,17 @@ class CogGridEnv(Env):
     ----------
     cfg: A :class:`CogGridConfig`, or ``None`` for the defaults.
     world: An existing :class:`World` to draw from, so that several environments share embeddings. If given, ``cfg`` is ignored.
-        To share the world of an environment that has no seed, take it after that environment's first seeded reset (see ``seed``).
+        To share the world of an environment that has no seed, take it after that environment's first reset (see ``seed``).
     split: Which variable pool episodes are drawn from, ``"held_out"`` or ``"train"``.
     reward_mode: ``"terminal"`` (reward on the last step only) or ``"dense"`` (every step).
     expose_likelihood: If ``True``, ``info`` carries the current episode's joint and marginal likelihood tables.
         Off by default, and then the tables are never built.
     seed: Seed for the episode stream, and for the embeddings when no ``world`` is given.
         ``None`` falls back to ``cfg.seed``.
-        If the environment builds its world with neither, a first reset that has a seed, ``reset(seed=s)``, draws the embeddings from ``s`` too,
-        so that ``gym.make("CogGrid-v0")`` then ``reset(seed=0)`` is reproducible; later resets keep the world.
-        That reset replaces the ``world`` attribute (and ``cfg.seed`` becomes ``s``), so a world taken from the environment before it,
+        If the environment builds its world with neither, its first reset, if that is ``reset(seed=s)``, draws the embeddings from ``s`` too,
+        so that ``gym.make("CogGrid-v0")`` then ``reset(seed=0)`` is reproducible; later resets keep the world. So does every reset after
+        an unseeded first one (``gymnasium.utils.env_checker.check_env`` makes one): pass ``seed`` to make such an environment reproducible.
+        In an environment that builds its own world with no seed, a seeded first reset replaces the ``world`` attribute (and ``cfg.seed`` becomes ``s``), so a world taken from the environment before it,
         to pass as ``world`` to a second environment, say, is no longer the one it draws from: take it after that reset, or give the first environment a seed.
         A Gymnasium vector environment seeds its copies ``s, s + 1, ...``, which then each get their own embeddings, so a variable index means something different in each:
         pass ``seed`` (``gym.make`` forwards it) or ``world`` to share one world across the copies.
@@ -101,7 +102,7 @@ class CogGridEnv(Env):
 
     def reset(self, *, seed: int | None = None, options: dict[str, Any] | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
         """Start the next episode. Returns ``(observation, info)``. ``options`` is accepted for the Gymnasium API and ignored.
-        ``seed`` reseeds the episode stream, and on the first reset of an environment that has no seed, the world (see the class)."""
+        ``seed`` reseeds the episode stream, and, on the first reset of an environment that builds its own world with no seed, the world (see the class)."""
         if seed is not None:
             seed_seq = np.random.SeedSequence(seed)  # validates the seed before anything changes
             if self._reseed_world:
