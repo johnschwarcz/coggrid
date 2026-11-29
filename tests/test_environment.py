@@ -730,6 +730,64 @@ class TestGymEnv:
         assert np.array_equal(a["observation"], b["observation"])
         assert np.array_equal(a["ctx_inds"], b["ctx_inds"])
 
+    def test_seeded_reset_makes_an_unseeded_env_reproducible(self):
+        """``gym.make("CogGrid-v0")`` then ``reset(seed=0)``: the first reset draws the world from that seed too."""
+        cfg = SMALL.replace(seed=None)
+
+        def rollout(env):
+            seen = []
+            for episode in range(3):  # a seeded reset, then two that carry on from it
+                seen.append(env.reset(seed=0 if episode == 0 else None))
+                seen.extend(env.step(1)[::4] for _ in range(cfg.n_steps))  # (observation, info)
+            return seen
+
+        a, b = (CogGridEnv(cfg, expose_likelihood=True) for _ in range(2))
+        for (obs_a, info_a), (obs_b, info_b) in zip(rollout(a), rollout(b), strict=True):
+            for key in obs_a:
+                assert np.array_equal(obs_a[key], obs_b[key]), key
+            for key in info_a:  # p_obs__vals, joint_likelihood and marginal_likelihood among them
+                assert np.array_equal(info_a[key], info_b[key]), key
+        # The world a constructor seed would have given.
+        assert np.array_equal(a.world.keys, CogGridEnv(cfg, seed=0).world.keys)
+
+    def test_only_a_first_seeded_reset_draws_the_world(self):
+        cfg = SMALL.replace(seed=None)
+        env = CogGridEnv(cfg)
+        env.reset(seed=3)
+        world = env.world
+        env.reset(seed=4)
+        assert env.world is world and env.cfg.seed == 3
+        late = CogGridEnv(cfg)
+        unseeded = late.world
+        late.reset()
+        late.reset(seed=3)  # episodes have come from the unseeded world, so it stays
+        assert late.world is unseeded
+        for env in (CogGridEnv(SMALL), CogGridEnv(cfg, seed=5), CogGridEnv(world=World(cfg))):
+            given = env.world  # a seed, or a world, from the start
+            env.reset(seed=3)
+            assert env.world is given
+
+    def test_a_constructor_seed_shares_one_world_across_vector_copies(self):
+        """A vector env seeds its copies 0, 1, 2: each draws its own world, unless the constructor fixed one."""
+        from gymnasium.vector import SyncVectorEnv
+
+        cfg = SMALL.replace(seed=None)
+        apart = SyncVectorEnv([lambda: CogGridEnv(cfg)] * 3)
+        shared = SyncVectorEnv([lambda: CogGridEnv(cfg, seed=7)] * 3)
+        keys = []
+        for envs in (apart, shared):
+            envs.reset(seed=0)
+            keys.append([env.unwrapped.world.keys for env in envs.envs])
+        assert not np.array_equal(keys[0][0], keys[0][1])
+        assert all(np.array_equal(keys[1][0], k) for k in keys[1][1:])
+
+    @pytest.mark.filterwarnings("error")
+    def test_an_unseeded_env_passes_gymnasiums_env_checker(self):
+        """The checker's first reset is seeded, so it draws the world, and the checks that follow see one world."""
+        from gymnasium.utils.env_checker import check_env
+
+        check_env(CogGridEnv(SMALL.replace(seed=None)), skip_render_check=True)
+
     def test_env_episode_is_scoreable(self):
         """The episode an agent saw can be handed straight to an observer."""
         env = CogGridEnv(SMALL, seed=0)

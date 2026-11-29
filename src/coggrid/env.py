@@ -47,6 +47,10 @@ class CogGridEnv(Env):
         Off by default, and then the tables are never built.
     seed: Seed for the episode stream, and for the embeddings when no ``world`` is given.
         ``None`` falls back to ``cfg.seed``.
+        If the environment builds its world with neither, a first reset that has a seed, ``reset(seed=s)``, draws the embeddings from ``s`` too,
+        so that ``gym.make("CogGrid-v0")`` then ``reset(seed=0)`` is reproducible; later resets keep the world.
+        A Gymnasium vector environment seeds its copies ``s, s + 1, ...``, which then each get their own embeddings, so a variable index means something different in each:
+        pass ``seed`` (``gym.make`` forwards it) or ``world`` to share one world across the copies.
     render_mode: Accepted because Gymnasium's ``make()`` passes it; ``None`` is the only value, since there is nothing to render.
         :func:`~coggrid.viz.animate_episode` plays an episode back instead.
 
@@ -68,6 +72,8 @@ class CogGridEnv(Env):
         if render_mode is not None:
             raise ValueError(f"render_mode must be None, since CogGridEnv has nothing to render (animate_episode plays an episode back), got {render_mode!r}")
         self.render_mode = render_mode
+        # A world built here with no seed at all is drawn again from the first reset's seed, if it has one.
+        self._reseed_world = world is None and seed is None and (cfg is None or cfg.seed is None)
         if world is None:
             cfg = CogGridConfig() if cfg is None else cfg
             world = World(cfg if seed is None else cfg.replace(seed=seed))
@@ -91,15 +97,21 @@ class CogGridEnv(Env):
         self._t = 0
 
     def reset(self, *, seed: int | None = None, options: dict[str, Any] | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
-        """Start the next episode. Returns ``(observation, info)``. ``options`` is accepted for the Gymnasium API and ignored."""
+        """Start the next episode. Returns ``(observation, info)``. ``options`` is accepted for the Gymnasium API and ignored.
+        ``seed`` reseeds the episode stream, and on the first reset of an environment that has no seed, the world (see the class)."""
         if seed is not None:
             seed_seq = np.random.SeedSequence(seed)  # validates the seed before anything changes
+            if self._reseed_world:
+                # Nothing has been drawn from the unseeded world yet, so the embeddings can come from this seed too, as from a constructor seed.
+                self.world = World(self.cfg.replace(seed=seed))
+                self.cfg = self.world.cfg
             self._stream = np.random.default_rng(seed_seq)
             # Gymnasium's np_random, from a spawned child: reproducible from the seed, yet not a replay of the episodes' draws.
             self.np_random = np.random.default_rng(seed_seq.spawn(1)[0])
             if hasattr(Env, "_np_random_seed"):  # Gymnasium >= 1.0: setting np_random marked np_random_seed unknown (-1)
                 self._np_random_seed = int(seed) if isinstance(seed, (int, np.integer)) else -1
             self._buffer = None
+        self._reseed_world = False
         if self._buffer is None or self._cursor >= len(self._buffer):
             # The same episodes either way: the tables are built only to be exposed.
             self._buffer = self.world.sample_episodes(split=self.split, rng=self._stream, expose_likelihood=self.expose_likelihood)

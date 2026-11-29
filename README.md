@@ -284,6 +284,13 @@ Every episode runs `n_steps` steps and ends with `terminated=True`. `truncated` 
 | `seed` | `None` | Seeds the episode stream, and the embeddings when the env builds its own world. `None` falls back to `cfg.seed`. |
 | `render_mode` | `None` | Accepted because `gymnasium.make()` passes it. `None` is the only value: there is nothing to render, and `animate_episode` plays an episode back instead (see [Watching an episode](#watching-an-episode)). |
 
+`reset(seed=s)` reseeds the episode stream. An environment that builds its own world with no seed at all (no `seed`, no `cfg.seed`)
+also draws its embeddings from `s` at its first reset, if that reset is seeded, so `gym.make("CogGrid-v0")` followed by
+`reset(seed=0)` is reproducible; later resets keep the world. A Gymnasium vector environment such as `SyncVectorEnv` seeds its
+copies `s, s + 1, ...`, which then each get their own embeddings, so one variable index means something different in each copy. To share one world across the
+copies, pass `seed=` to the constructor (`gym.make` forwards it) or `world=`; copies that share a constructor seed also serve the
+same episodes until `reset(seed=...)` sets them apart.
+
 ### Batched rollouts
 
 There is no vector environment. Batching is what `World` already does:
