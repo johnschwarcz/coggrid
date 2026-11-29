@@ -296,7 +296,7 @@ same episodes until `reset(seed=...)` sets them apart.
 
 ### Batched rollouts
 
-There is no vector environment. Batching is what `World` already does:
+coggrid ships no vector environment of its own: batching is what `World` already does:
 
 ```python
 rollout = world.sample_episodes(4096)      # every episode at once
