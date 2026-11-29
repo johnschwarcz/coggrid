@@ -834,10 +834,15 @@ class TestGymEnv:
 
     @pytest.mark.filterwarnings("error")
     def test_an_unseeded_env_passes_gymnasiums_env_checker(self):
-        """The checker's first reset is seeded, so it draws the world, and the checks that follow see one world."""
+        """A world drawn by a first seeded reset passes the checker, whose own first reset has no seed."""
         from gymnasium.utils.env_checker import check_env
 
-        check_env(CogGridEnv(SMALL.replace(seed=None)), skip_render_check=True)
+        env = CogGridEnv(SMALL.replace(seed=None))
+        env.reset(seed=0)
+        world = env.world
+        assert world.cfg.seed == 0  # drawn by that reset
+        check_env(env, skip_render_check=True)
+        assert env.world is world  # the checker's seeded resets keep it
 
     def test_env_episode_is_scoreable(self):
         """The episode an agent saw can be handed straight to an observer."""
