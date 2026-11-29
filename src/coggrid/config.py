@@ -8,7 +8,12 @@ from typing import Any
 
 import numpy as np
 
-__all__ = ["CogGridConfig"]
+__all__ = ["CogGridConfig", "MemoryWarning"]
+
+
+class MemoryWarning(UserWarning):
+    """Issued by :meth:`CogGridConfig.warn_if_large` before a joint likelihood table that is likely to hurt is built.
+    A ``UserWarning``, so Python shows it by default; ``warnings.simplefilter("ignore", MemoryWarning)`` silences it."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -115,10 +120,10 @@ class CogGridConfig:
         )
 
     def warn_if_large(self, batch_size: int | None = None, limit_gib: float = 2.0) -> None:
-        """Emit a ``ResourceWarning`` when the joint table is likely to hurt."""
+        """Emit a :class:`MemoryWarning` when the joint table is likely to hurt."""
         shape = self.joint_likelihood_shape(batch_size)
         if int(np.prod(shape, dtype=np.int64)) * 8 > limit_gib * 1024**3:
-            warnings.warn(f"joint likelihood is large:\n{self.memory_report(batch_size)}.", ResourceWarning, stacklevel=3)
+            warnings.warn(f"joint likelihood is large:\n{self.memory_report(batch_size)}.", MemoryWarning, stacklevel=3)
 
     def rng(self, seed: int | np.random.Generator | None = None) -> np.random.Generator:
         """Build a ``Generator``, preferring an explicit ``seed`` over ``self.seed``."""

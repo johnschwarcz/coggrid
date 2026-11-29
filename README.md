@@ -414,7 +414,8 @@ That last term grows fast, so check before you run:
   peak (approx)       : 41.7 GiB
 ```
 
-A `ResourceWarning` fires when `sample_episodes` builds a joint likelihood above 2 GiB.
+A `coggrid.MemoryWarning` fires when `sample_episodes` builds a joint likelihood above 2 GiB.
+It is a `UserWarning`, so Python shows it by default.
 The observers' log posterior is not checked; `keep_log_posterior=False` holds only a chunk of it at a time.
 
 ---

@@ -34,7 +34,7 @@ Layout
 
 from __future__ import annotations
 
-from .config import CogGridConfig
+from .config import CogGridConfig, MemoryWarning
 from .env import CogGridEnv
 from .observers import (
     BeliefTrace,
@@ -53,6 +53,7 @@ __all__ = [
     "__version__",
     # configuration
     "CogGridConfig",
+    "MemoryWarning",
     # environment
     "World",
     "EpisodeBatch",

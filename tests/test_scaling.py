@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
+import warnings
 
 import numpy as np
 import pytest
@@ -12,6 +14,7 @@ from coggrid import (
     CogGridConfig,
     CogGridEnv,
     EpisodeBatch,
+    MemoryWarning,
     World,
     disentanglement,
     likelihood,
@@ -137,3 +140,40 @@ def test_the_core_never_imports_torch():
         "assert 'torch' not in sys.modules\n"
     )
     subprocess.run([sys.executable, "-c", code], check=True)
+
+
+def test_a_large_table_warns_before_it_is_built(monkeypatch):
+    """Past 2 GiB, not at it, and before anything is allocated."""
+
+    class Built(Exception):
+        pass
+
+    def build(cfg, interactions):
+        raise Built
+
+    monkeypatch.setattr(likelihood, "joint_likelihood", build)
+    # 10^8 joint realizations: 4 GB of table for a single episode.
+    with pytest.warns(MemoryWarning, match="joint likelihood is large"), pytest.raises(Built):
+        World(CogGridConfig(n_contexts=8, seed=0)).sample_episodes(1)
+
+    cfg = CogGridConfig(n_contexts=4, n_realizations=4, n_observations=4)  # 8 KiB an episode
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        cfg.warn_if_large(2**18)  # exactly 2 GiB
+    with pytest.warns(MemoryWarning):
+        cfg.warn_if_large(2**18 + 1)
+
+
+def test_the_memory_warning_shows_by_default():
+    """Python hides a ResourceWarning unless asked to show it; a plain run has to see this one."""
+    assert issubclass(MemoryWarning, UserWarning) and not issubclass(MemoryWarning, ResourceWarning)
+    code = (
+        "from coggrid import CogGridConfig, World, likelihood\n"
+        "def build(cfg, interactions):\n"
+        "    raise SystemExit  # rather than build the 4 GB table\n"
+        "likelihood.joint_likelihood = build\n"
+        "World(CogGridConfig(n_contexts=8, seed=0)).sample_episodes(1)\n"
+    )
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONWARNINGS"}
+    run = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, check=True)
+    assert "MemoryWarning: joint likelihood is large" in run.stderr
