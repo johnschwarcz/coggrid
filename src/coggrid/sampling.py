@@ -67,19 +67,33 @@ def sample_contexts(cfg: CogGridConfig, rng: np.random.Generator, split: Split =
     return ctx_inds, priority.argmax(axis=1)
 
 
+def _state_words(state: object) -> list[int]:
+    """Every integer in a bit generator's ``state`` dict, in order: the entropy of :func:`_redraw_repeats`' side stream."""
+    if isinstance(state, dict):
+        return [word for value in state.values() for word in _state_words(value)]
+    if isinstance(state, np.ndarray):
+        return [int(word) for word in state.ravel()]
+    if isinstance(state, (int, np.integer)):
+        return [int(state)]
+    return []  # the bit generator's name
+
+
 def _redraw_repeats(ctx: np.ndarray, split: Split, held_out: np.ndarray, train: np.ndarray, rng: np.random.Generator) -> None:
     """Redraw, in place, the rows of ``ctx`` that activate a variable twice.
 
     They are drawn from the law all rows follow, given distinct variables, so the batch is exactly the repeating sampler conditioned on no repeats.
-    The draws come from a side stream (a jumped copy of ``rng``), so all other rows, and everything drawn after, comes out as with ``allow_repeated_vars=True``.
-    A generator that cannot jump (SFC64) seeds the side stream from ``rng`` instead, which shifts every later draw.
+    The draws come from a side stream: a fresh generator of ``rng``'s kind, seeded with ``rng``'s current state, from which it draws nothing.
+    So all other rows, and everything drawn after, come out as with ``allow_repeated_vars=True``, whatever the generator,
+    and calls made at different states of ``rng`` redraw from independent streams.
+    (A copy of ``rng`` jumped a fixed distance ahead, as coggrid 0.4.0 used, starts each call's side stream only as far from the last as ``rng`` moved,
+    so consecutive calls could replay each other's numbers.)
     """
     in_order = np.sort(ctx, axis=1)
     rows = np.flatnonzero((in_order[:, 1:] == in_order[:, :-1]).any(axis=1))
     if not rows.size:
         return
-    jumped = getattr(rng.bit_generator, "jumped", None)
-    side = np.random.default_rng(rng.integers(2**63)) if jumped is None else np.random.Generator(jumped())
+    seed = np.random.SeedSequence(_state_words(rng.bit_generator.state))
+    side = np.random.Generator(type(rng.bit_generator)(seed))
     n_ctx = ctx.shape[1]
 
     def subsets(pool: np.ndarray, n: int, size: int) -> np.ndarray:

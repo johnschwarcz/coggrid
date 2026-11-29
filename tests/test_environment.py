@@ -172,6 +172,36 @@ class TestSplits:
         assert new_world.rng.bit_generator.state == old_world.rng.bit_generator.state
 
     @pytest.mark.parametrize("split", ["held_out", "train"])
+    @pytest.mark.parametrize("bit_generator", [np.random.PCG64, np.random.SFC64, np.random.MT19937, np.random.Philox])
+    def test_redraws_draw_nothing_from_the_stream(self, bit_generator, split):
+        """Whatever the bit generator, SFC64 included, which cannot jump."""
+        cfg = SMALL.replace(n_contexts=3)
+        old_rng, new_rng = (np.random.Generator(bit_generator(7)) for _ in range(2))
+        old_ctx, old_goal = sample_contexts(cfg.replace(allow_repeated_vars=True), old_rng, split, 1000)
+        new_ctx, new_goal = sample_contexts(cfg, new_rng, split, 1000)
+        kept = ~(old_ctx[:, 1:] == old_ctx[:, :-1]).any(axis=1)  # the rows come sorted
+        assert 0 < kept.sum() < kept.size
+        assert np.array_equal(new_ctx[kept], old_ctx[kept]) and np.array_equal(new_goal[kept], old_goal[kept])
+        assert new_rng.random() == old_rng.random()
+
+    def test_redraws_do_not_replay_an_earlier_call(self):
+        """Each call redraws from a fresh stream, however little the main stream moved in between.
+
+        coggrid 0.4.0 redrew from a fixed jump ahead of the stream's position, so a call made once the stream had
+        moved on by whole redraws replayed the previous call's redraws, shifted by as many rows.
+        """
+        from coggrid.sampling import _redraw_repeats
+
+        held_out, train = np.arange(50), np.arange(50, 500)
+        rng = np.random.default_rng(0)
+        first, second = np.zeros((2, 200, 10), dtype=np.int64)  # every row repeats a variable
+        _redraw_repeats(first, "held_out", held_out, train, rng)
+        rng.random(10 * held_out.size)  # ten redraws' worth: each takes one number per held-out variable
+        _redraw_repeats(second, "held_out", held_out, train, rng)
+        assert (first[:, 1:] != first[:, :1]).all() and (second[:, 1:] != second[:, :1]).all()
+        assert not (first[10:] == second[:-10]).all(axis=1).any()
+
+    @pytest.mark.parametrize("split", ["held_out", "train"])
     def test_redrawn_episodes_follow_the_conditional_law(self, split):
         """Contexts are exactly the repeating sampler given distinct variables."""
         cfg = CogGridConfig(
@@ -447,7 +477,8 @@ class TestFactorizationRegret:
         others' do not, which the joint observer computes two ways.
         """
         cfg = SMALL.replace(n_contexts=n_contexts, n_steps=n_steps)
-        batch = World(cfg).sample_episodes(4, rng=3)
+        # A seed whose four episodes reach each of those regimes, at 2 contexts and at 3.
+        batch = World(cfg).sample_episodes(4, rng=13)
         traces = run_observers(batch)
         joint, naive = traces["joint"], traces["naive"]
         log_p, log_q = self._log_goal_beliefs(batch)
