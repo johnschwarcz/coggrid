@@ -345,7 +345,7 @@ configure:
 from coggrid.viz import animate_episode
 
 animate_episode(batch, traces)                            # plays inline
-animate_episode(batch, traces).save("docs/images/episode")   # or write a GIF
+animate_episode(batch, traces).save("figures/episode")    # or write a GIF
 animate_episode(batch, traces).to_html()                  # or a scrub player
 ```
 

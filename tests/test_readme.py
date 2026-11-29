@@ -102,7 +102,7 @@ def _table_rows(header: str) -> dict[str, str]:
 def test_every_python_block_executes(tmp_path, monkeypatch):
     """Run the README top to bottom in one namespace, as a reader would."""
     # From a scratch directory, so that whatever a block writes (one saves a GIF
-    # under docs/images/) lands there rather than in the checkout.
+    # under figures/) lands there rather than in the checkout.
     monkeypatch.chdir(tmp_path)
     # The gym-loop block calls a reader-supplied policy. Supplying a trivial one
     # is better than skipping the block: the loop itself still has to run.

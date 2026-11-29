@@ -11,3 +11,6 @@ dist/
 # Environments
 .venv/
 venv/
+
+# Example output
+figures/
