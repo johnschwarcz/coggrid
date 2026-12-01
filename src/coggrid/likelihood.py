@@ -78,7 +78,8 @@ def soft_roll(phase: np.ndarray, sinusoids: np.ndarray) -> np.ndarray:
 
 def p_obs__vals(cfg: CogGridConfig, keys: np.ndarray, queries: np.ndarray, ctx_inds: np.ndarray, ctx_vals: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """``P(obs = 1 | ctx_vals)``, ``(batch_size, n_observations)``: the probabilities that generate the observations, and the ``interactions`` behind them.
-    ``interactions``, ``(batch_size, n_observations, k)``, is the phase of each ordered pair of active variables, in the order ``(0,1), (1,0), (0,2), (2,0), ...``.
+    ``interactions``, ``(batch_size, n_observations, k)``, is the phase of each ordered pair of active variables, in the order ``(0,1), (1,0), (0,2), (2,0), ...``:
+    one variable's key dotted with the other's query, times ``cfg.z_scale`` when ``cfg.z_ref_dim`` is set.
     """
     ctx_inds = np.asarray(ctx_inds)
     if ctx_inds.shape[1] != cfg.n_contexts:
@@ -87,6 +88,8 @@ def p_obs__vals(cfg: CogGridConfig, keys: np.ndarray, queries: np.ndarray, ctx_i
     # Pairs per chunk: each holds n_obs x (sinusoid length or embedding width) numbers.
     chunk = max(1, _CHUNK_CELLS // (cfg.n_observations * max(cfg.n_roll, cfg.embedding_dim)))
     phases, index = _distinct_phases(keys, queries, ctx_inds, chunk)
+    if cfg.z_ref_dim is not None:  # Var(z) fixed at 1 / z_ref_dim rather than 1 / embedding_dim
+        phases *= cfg.z_scale
     # Each distinct pair's outer vector, laid out (pair, realization, channel).
     outer_vecs = np.empty((phases.shape[0], cfg.n_realizations, phases.shape[1]))
     for lo in range(0, phases.shape[0], chunk):
