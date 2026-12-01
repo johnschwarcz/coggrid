@@ -35,6 +35,8 @@ class CogGridConfig:
     n_observations: Binary observation channels.
     n_steps: Observation samples per episode (the horizon).
     embedding_dim: Length of each key/query embedding; at least ``n_observations``, since embeddings are orthogonalized across channels.
+    z_ref_dim: Optional. ``None`` (the default) leaves each interaction phase ``z = <key, query>`` as it is: for unit vectors, ``Var(z) = 1 / embedding_dim``.
+        An int fixes ``Var(z) = 1 / z_ref_dim`` whatever ``embedding_dim`` is, by multiplying every ``z`` by :attr:`z_scale`, so that ``embedding_dim`` can vary with ``Var(z)`` held fixed.
     likelihood_temp: Amplitude of the sinusoids; larger pushes the likelihood towards 0/1.
     likelihood_freq: Number of periods in each sinusoid.
     batch_size: Episodes per :meth:`~coggrid.World.sample_episodes` call (and per refill of :class:`~coggrid.CogGridEnv`) when no number is given.
@@ -55,6 +57,7 @@ class CogGridConfig:
     n_held_out_vars: int | None = None
     allow_repeated_vars: bool = False
     seed: int | None = None
+    z_ref_dim: int | None = None  # last, so that positional arguments keep their meaning
 
     def __post_init__(self) -> None:
         # NumPy scalars (a sweep over np.linspace, say) become the Python numbers they hold: EpisodeBatch.save stores the config's repr,
@@ -68,6 +71,8 @@ class CogGridConfig:
             value = getattr(self, name)
             if not isinstance(value, (int, np.integer)) or value < 1:
                 raise ValueError(f"{name} must be a positive int, got {value!r}")
+        if self.z_ref_dim is not None and (not isinstance(self.z_ref_dim, (int, np.integer)) or self.z_ref_dim < 1):
+            raise ValueError(f"z_ref_dim must be None or a positive int, got {self.z_ref_dim!r}")
         if self.embedding_dim < self.n_observations:
             raise ValueError(f"embedding_dim ({self.embedding_dim}) must be >= n_observations ({self.n_observations}).")
         for name in ("likelihood_temp", "likelihood_freq"):
@@ -100,6 +105,11 @@ class CogGridConfig:
     def n_train_vars(self) -> int:
         """Number of latent variables reserved for training episodes."""
         return self.n_vars - self.n_held_out_vars
+
+    @property
+    def z_scale(self) -> float:
+        """Factor every interaction phase ``z = <key, query>`` is multiplied by: ``sqrt(embedding_dim / z_ref_dim)``, or 1.0 when ``z_ref_dim`` is ``None``."""
+        return 1.0 if self.z_ref_dim is None else math.sqrt(self.embedding_dim / self.z_ref_dim)
 
     @property
     def n_roll(self) -> int:

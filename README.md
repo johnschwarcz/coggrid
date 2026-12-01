@@ -72,7 +72,7 @@ Each episode:
 | `joint_likelihood` | `(batch_size, n_observations, n_realizations, ...)` | `P(observation = 1)` given each joint realization — what the joint observer uses. `None` with `expose_likelihood=False`. |
 | `marginal_likelihood` | `(batch_size, n_observations, n_contexts, n_realizations)` | The same for each variable's realizations after marginalizing over all others — what the naive observer uses. `None` with `expose_likelihood=False`. |
 | `p_obs__vals` | `(batch_size, n_observations)` | `P(observation = 1)` given `ctx_vals` (read `__` as "given"): `joint_likelihood` at `ctx_vals`, what actually generated `observations`. |
-| `interactions` | `(batch_size, n_observations, k)` | Interaction phases `z`, one per ordered pair of active variables: `k = n_contexts * (n_contexts - 1)`, or 1 with a single context. |
+| `interactions` | `(batch_size, n_observations, k)` | Interaction phases `z`, one per ordered pair of active variables: `k = n_contexts * (n_contexts - 1)`, or 1 with a single context. Multiplied by `cfg.z_scale` when `z_ref_dim` is set. |
 
 A learning agent should see only `ctx_inds`, `goal_ind` and `observations` (and optionally `interactions` if they are not to be learned).
 
@@ -180,6 +180,7 @@ pytest
 | `n_observations` | 5 | Binary observation channels. |
 | `n_steps` | 30 | Observation samples per episode — the horizon. |
 | `embedding_dim` | 30 | Length of each key/query vector. Must be ≥ `n_observations`, since they are orthogonalized across channels. |
+| `z_ref_dim` | `None` | Optional. `None` leaves each interaction phase `z` (one variable's key dotted with another's query) as it is, so its variance is 1/`embedding_dim`. An int fixes the variance at 1/`z_ref_dim` whatever `embedding_dim` is, by multiplying every `z` by √(`embedding_dim`/`z_ref_dim`) (`cfg.z_scale`), so `embedding_dim` can be varied with the variance held fixed. |
 | `likelihood_temp` | 2.0 | Amplitude of the sinusoids. Higher pushes the likelihood towards 0/1, making single observations more informative. |
 | `likelihood_freq` | 1.0 | Number of periods in each sinusoid. Higher partitions the realization axis more finely. |
 | `batch_size` | 1000 | Episodes per `sample_episodes` call by default, and per `CogGridEnv` refill. |
@@ -197,6 +198,12 @@ pytest
 Both run in log space with a cumulative sum rather than a per-step
 multiply-and-renormalize, so neither underflows at long horizons (tested to
 `n_steps=4000`).
+
+The joint observer's trace also keeps the Bayes-optimal belief over every joint
+realization at every step: `log_posterior`, `(batch_size, n_steps, R, ..., R)`,
+the unnormalized log posterior (subtract its log-sum-exp over the realization
+axes to normalize it; `keep_log_posterior=False` drops it to save memory). Its
+`belief` holds the per-variable marginals of the same posterior.
 
 ```python
 from coggrid import CogGridConfig, World, run_observers
