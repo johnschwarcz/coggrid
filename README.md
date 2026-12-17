@@ -24,16 +24,6 @@ Top: the optimal and naive observers' posteriors and their difference. Bottom: A
 
 ---
 
-## Contrasting Optimal and Naive Bayes
-
-<p align="center">
-  <img src="https://raw.githubusercontent.com/johnschwarcz/coggrid/main/docs/images/factorization_cost.png" alt="Factorization regret predicts the naive observer's failures, and its own confidence does not" width="100%">
-</p>
-
-The naive observer is not just noisier — Factorization regret decouples confidence and accuracy.
-
----
-
 ## How the environment works
 
 ```python
