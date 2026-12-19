@@ -35,20 +35,17 @@ class CogGridConfig:
     n_observations: Binary observation channels.
     n_steps: Observation samples per episode (the horizon).
     embedding_dim: Length of each key/query embedding; at least ``n_observations``, since embeddings are orthogonalized across channels.
-    z_ref_dim: Optional. ``None`` (the default) leaves each interaction phase ``z = <key, query>`` as it is: for unit vectors, ``Var(z) = 1 / embedding_dim``.
-        An int fixes ``Var(z) = 1 / z_ref_dim`` whatever ``embedding_dim`` is, by multiplying every ``z`` by :attr:`z_scale`, so that ``embedding_dim`` can vary with ``Var(z)`` held fixed.
+    fixed_z_scale: Optional. ``None`` (the default) leaves each interaction phase ``z = <key, query>`` as it is: for unit vectors, ``Var(z) = 1 / embedding_dim``.
+        An int ``d`` fixes ``Var(z) = 1 / d`` whatever ``embedding_dim`` is, by multiplying every ``z`` by :attr:`z_scale`, so that ``embedding_dim`` can vary with ``Var(z)`` held fixed.
+    fixed_likelihood_scale: Optional. ``None`` (the default) leaves the logit a plain sum over the ``n_contexts * (n_contexts - 1) / 2`` pairs, so its spread
+        grows like ``sqrt(pairs)`` and observations get more deterministic as ``n_contexts`` grows. An int ``c`` fixes the spread at ``c`` contexts' whatever
+        ``n_contexts`` is, by multiplying the sinusoids by :attr:`likelihood_scale`, so that ``n_contexts`` can vary with the spread held fixed.
     likelihood_temp: Amplitude of the sinusoids; larger pushes the likelihood towards 0/1.
     likelihood_freq: Number of periods in each sinusoid.
-    default_likelihood_offset: The sinusoids' bias: one constant added to them, the same for every episode and variable
-        (:func:`~coggrid.likelihood.likelihood_offset_value`). ``0`` (the default): no bias. The sinusoids are shifted so that, averaged over the
-        realizations and over the interaction phases of random embeddings, they are 0, so a pair's logit term has mean 0 and the logit does not
-        drift with ``n_contexts``. ``"paper"``: the construction of arXiv:2603.27134, unshifted. It carries a bias of about +0.58 at the defaults
-        (+0.33 per pair term), so the logit drifts upward with the number of pairs and observations saturate towards 1 as ``n_contexts`` grows.
-        A number ``b``: the no-bias sinusoids plus ``b`` (a pair's term then has mean ``b ** 2``).
-    C_independent_likelihood_scaling: Off by default: the logit is a sum over the ``n_contexts * (n_contexts - 1) / 2`` pairs, so its spread grows
-        like ``sqrt(pairs)`` and observations get more deterministic as ``n_contexts`` grows. On: the sinusoids are multiplied by ``pairs ** -0.25``
-        (each pair's term by ``pairs ** -0.5``), so the logit's spread stays at 2 contexts'; the same as ``likelihood_temp * pairs ** -0.25``.
-        No change at ``n_contexts <= 2``. Applied after the offset.
+    default_likelihood_offset: The sinusoids' bias: their mean over the realizations and over the interaction phases of random embeddings
+        (:func:`~coggrid.likelihood.likelihood_offset_value` gives the constant added to reach it). ``0.0`` (the default): no bias, so a pair's logit term
+        has mean 0 and the logit does not drift with ``n_contexts``. A number ``b``: a pair's term then has mean ``b ** 2``.
+        (The paper's sinusoids were not shifted: about ``0.579`` at the default settings.)
     batch_size: Episodes per :meth:`~coggrid.World.sample_episodes` call (and per refill of :class:`~coggrid.CogGridEnv`) when no number is given.
     n_held_out_vars: Size of the held-out pool, ``range(n_held_out_vars)``; the rest are training variables. ``None`` means ``n_vars // 10``.
     allow_repeated_vars: Whether one episode may activate the same variable twice.  Off by default: two slots holding one variable cannot be told apart.
@@ -67,9 +64,9 @@ class CogGridConfig:
     n_held_out_vars: int | None = None
     allow_repeated_vars: bool = False
     seed: int | None = None
-    z_ref_dim: int | None = None  # this and the fields below come last, so that positional arguments keep their meaning
-    default_likelihood_offset: float | str = 0.0
-    C_independent_likelihood_scaling: bool = False
+    fixed_z_scale: int | None = None  # this and the fields below come last, so that positional arguments keep their meaning
+    fixed_likelihood_scale: int | None = None
+    default_likelihood_offset: float = 0.0
 
     def __post_init__(self) -> None:
         # NumPy scalars (a sweep over np.linspace, say) become the Python numbers they hold: EpisodeBatch.save stores the config's repr,
@@ -83,8 +80,10 @@ class CogGridConfig:
             value = getattr(self, name)
             if not isinstance(value, (int, np.integer)) or value < 1:
                 raise ValueError(f"{name} must be a positive int, got {value!r}")
-        if self.z_ref_dim is not None and (not isinstance(self.z_ref_dim, (int, np.integer)) or self.z_ref_dim < 1):
-            raise ValueError(f"z_ref_dim must be None or a positive int, got {self.z_ref_dim!r}")
+        for name in ("fixed_z_scale", "fixed_likelihood_scale"):
+            value = getattr(self, name)
+            if value is not None and (isinstance(value, bool) or not isinstance(value, (int, np.integer)) or value < 1):
+                raise ValueError(f"{name} must be None or a positive int, got {value!r}")
         if self.embedding_dim < self.n_observations:
             raise ValueError(f"embedding_dim ({self.embedding_dim}) must be >= n_observations ({self.n_observations}).")
         for name in ("likelihood_temp", "likelihood_freq"):
@@ -99,17 +98,12 @@ class CogGridConfig:
         if self.likelihood_temp <= 0:
             raise ValueError(f"likelihood_temp must be > 0, got {self.likelihood_temp}")
         offset = self.default_likelihood_offset
-        if isinstance(offset, str):
-            valid = offset == "paper"
-        else:
-            try:
-                valid = isinstance(offset, (int, float)) and not isinstance(offset, bool) and math.isfinite(offset)
-            except OverflowError:  # an int past the largest float
-                valid = False
+        try:
+            valid = isinstance(offset, (int, float)) and not isinstance(offset, bool) and math.isfinite(offset)
+        except OverflowError:  # an int past the largest float
+            valid = False
         if not valid:
-            raise ValueError(f"default_likelihood_offset must be a finite number or 'paper', got {offset!r}")
-        if not isinstance(self.C_independent_likelihood_scaling, bool):
-            raise ValueError(f"C_independent_likelihood_scaling must be a bool, got {self.C_independent_likelihood_scaling!r}")
+            raise ValueError(f"default_likelihood_offset must be a finite number, got {offset!r}")
 
         # Resolve the "auto" default once, so every reader downstream sees an int.
         held_out = self.n_vars // 10 if self.n_held_out_vars is None else self.n_held_out_vars
@@ -132,8 +126,20 @@ class CogGridConfig:
 
     @property
     def z_scale(self) -> float:
-        """Factor every interaction phase ``z = <key, query>`` is multiplied by: ``sqrt(embedding_dim / z_ref_dim)``, or 1.0 when ``z_ref_dim`` is ``None``."""
-        return 1.0 if self.z_ref_dim is None else math.sqrt(self.embedding_dim / self.z_ref_dim)
+        """Factor every interaction phase ``z = <key, query>`` is multiplied by: ``sqrt(embedding_dim / fixed_z_scale)``, or 1.0 when ``fixed_z_scale`` is ``None``."""
+        return 1.0 if self.fixed_z_scale is None else math.sqrt(self.embedding_dim / self.fixed_z_scale)
+
+    @property
+    def likelihood_scale(self) -> float:
+        """Factor the sinusoids are multiplied by: ``(pairs(fixed_likelihood_scale) / pairs(n_contexts)) ** 0.25``, or 1.0 when ``fixed_likelihood_scale`` is ``None``.
+        ``pairs(c) = c * (c - 1) / 2``, at least 1. Each pair's logit term, a product of two sinusoids, is scaled by its square."""
+        if self.fixed_likelihood_scale is None:
+            return 1.0
+
+        def pairs(c: int) -> int:
+            return max(1, c * (c - 1) // 2)
+
+        return (pairs(self.fixed_likelihood_scale) / pairs(self.n_contexts)) ** 0.25
 
     @property
     def n_roll(self) -> int:

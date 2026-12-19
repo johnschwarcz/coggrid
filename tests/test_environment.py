@@ -87,30 +87,30 @@ class TestConfig:
         report = CogGridConfig(n_contexts=4, n_realizations=20).memory_report(1000)
         assert "20^4" in report
 
-    def test_z_ref_dim_is_optional_and_validated(self):
+    def test_fixed_z_scale_is_optional_and_validated(self):
         """Off unless asked for: ``None`` leaves the phases alone; otherwise a positive int."""
-        assert CogGridConfig().z_ref_dim is None and CogGridConfig().z_scale == 1.0
-        assert CogGridConfig(embedding_dim=90, z_ref_dim=30).z_scale == pytest.approx(3 ** 0.5)
-        assert type(CogGridConfig(z_ref_dim=np.int64(30)).z_ref_dim) is int
+        assert CogGridConfig().fixed_z_scale is None and CogGridConfig().z_scale == 1.0
+        assert CogGridConfig(embedding_dim=90, fixed_z_scale=30).z_scale == pytest.approx(3 ** 0.5)
+        assert type(CogGridConfig(fixed_z_scale=np.int64(30)).fixed_z_scale) is int
         for value in (0, -30, 1.5, "30"):
-            with pytest.raises(ValueError, match="z_ref_dim must be None or a positive int"):
-                CogGridConfig(z_ref_dim=value)
+            with pytest.raises(ValueError, match="fixed_z_scale must be None or a positive int"):
+                CogGridConfig(fixed_z_scale=value)
 
 
 # ------------------------------------------------------- fixed Var(z)
 class TestFixedInteractionVariance:
-    """``z_ref_dim`` fixes the variance of the interaction phases at ``1 / z_ref_dim`` whatever ``embedding_dim`` is."""
+    """``fixed_z_scale`` fixes the variance of the interaction phases at ``1 / fixed_z_scale`` whatever ``embedding_dim`` is."""
 
     def test_a_scale_of_one_changes_nothing(self):
-        """``z_ref_dim == embedding_dim`` scales by exactly 1, so every array equals the default's."""
+        """``fixed_z_scale == embedding_dim`` scales by exactly 1, so every array equals the default's."""
         a = World(SMALL).sample_episodes(50, rng=1)
-        b = World(SMALL.replace(z_ref_dim=SMALL.embedding_dim)).sample_episodes(50, rng=1)
+        b = World(SMALL.replace(fixed_z_scale=SMALL.embedding_dim)).sample_episodes(50, rng=1)
         for name in ("interactions", "p_obs__vals", "observations", "joint_likelihood", "marginal_likelihood"):
             assert np.array_equal(getattr(a, name), getattr(b, name)), name
 
     def test_every_phase_is_scaled_and_nothing_else_is_drawn_differently(self):
         a = World(SMALL).sample_episodes(50, rng=1)
-        b = World(SMALL.replace(z_ref_dim=3)).sample_episodes(50, rng=1)
+        b = World(SMALL.replace(fixed_z_scale=3)).sample_episodes(50, rng=1)
         assert np.array_equal(a.ctx_inds, b.ctx_inds) and np.array_equal(a.ctx_vals, b.ctx_vals)
         assert np.array_equal(b.interactions, a.interactions * (SMALL.embedding_dim / 3) ** 0.5)
         assert not np.allclose(a.p_obs__vals, b.p_obs__vals)
@@ -119,20 +119,20 @@ class TestFixedInteractionVariance:
     def test_the_variance_is_fixed_only_when_asked(self, embedding_dim):
         cfg = CogGridConfig(n_vars=200, embedding_dim=embedding_dim, seed=0)
         default = World(cfg).sample_episodes(2000, expose_likelihood=False).interactions.var()
-        fixed = World(cfg.replace(z_ref_dim=30)).sample_episodes(2000, expose_likelihood=False).interactions.var()
+        fixed = World(cfg.replace(fixed_z_scale=30)).sample_episodes(2000, expose_likelihood=False).interactions.var()
         assert default == pytest.approx(1 / embedding_dim, rel=0.1)
         assert fixed == pytest.approx(1 / 30, rel=0.1)
 
     def test_the_tables_and_observers_follow_the_scaled_phases(self, tmp_path):
         from coggrid.world import EpisodeBatch
 
-        batch = World(SMALL.replace(z_ref_dim=3)).sample_episodes(30, rng=2)
+        batch = World(SMALL.replace(fixed_z_scale=3)).sample_episodes(30, rng=2)
         for b in range(10):
             assert np.allclose(batch.joint_likelihood[(b, slice(None), *batch.ctx_vals[b])], batch.p_obs__vals[b])
-        lean = World(SMALL.replace(z_ref_dim=3)).sample_episodes(30, rng=2, expose_likelihood=False)
+        lean = World(SMALL.replace(fixed_z_scale=3)).sample_episodes(30, rng=2, expose_likelihood=False)
         assert np.allclose(run_observers(lean)["joint"].belief, run_observers(batch)["joint"].belief)
         restored = EpisodeBatch.load(batch.save(tmp_path / "batch"))
-        assert restored.cfg.z_ref_dim == 3 and np.array_equal(restored.interactions, batch.interactions)
+        assert restored.cfg.fixed_z_scale == 3 and np.array_equal(restored.interactions, batch.interactions)
 
 
 # ------------------------------------------------------------- generative
@@ -715,8 +715,10 @@ class TestReproducibility:
             "'embedding_dim': 10, 'likelihood_temp': np.float64(2.0), 'likelihood_freq': np.float32(1.0), 'batch_size': 1000, "
             "'n_held_out_vars': np.int64(8), 'allow_repeated_vars': np.False_, 'seed': np.int64(0)}"
         )
-        # Saved before default_likelihood_offset existed, so drawn with the paper's sinusoids.
-        assert load(old).cfg == batch.cfg.replace(default_likelihood_offset="paper")
+        # Saved before default_likelihood_offset existed, so drawn with unshifted sinusoids: their bias, restored exactly.
+        from coggrid.likelihood import _sinusoid_bias
+
+        assert load(old).cfg == batch.cfg.replace(default_likelihood_offset=_sinusoid_bias(batch.cfg))
         with pytest.raises(ValueError):  # any other call is still refused
             load(old.replace("np.int64(80)", "int(80)"))
 

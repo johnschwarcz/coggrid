@@ -224,8 +224,10 @@ class EpisodeBatch:
                 return data[name] if name in data.files else None
 
             config = ast.literal_eval(_NumpyScalars().visit(ast.parse(str(data["_config"][0]), mode="eval")))
-            # Files from before default_likelihood_offset existed (coggrid 0.5 and earlier) were drawn with the paper's sinusoids.
-            config.setdefault("default_likelihood_offset", "paper")
+            if "z_ref_dim" in config:  # its name in coggrid 0.5
+                config["fixed_z_scale"] = config.pop("z_ref_dim")
+            if "default_likelihood_offset" not in config:  # coggrid 0.5 and earlier: unshifted sinusoids, whose bias this restores exactly
+                config["default_likelihood_offset"] = likelihood._sinusoid_bias(CogGridConfig(**config))
             return cls(
                 cfg=CogGridConfig(**config),
                 split=str(data["_split"][0]),  # type: ignore[arg-type]
