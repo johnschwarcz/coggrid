@@ -173,6 +173,8 @@ pytest
 | `z_ref_dim` | `None` | Optional. `None` leaves each interaction phase `z` (one variable's key dotted with another's query) as it is, so its variance is 1/`embedding_dim`. An int fixes the variance at 1/`z_ref_dim` whatever `embedding_dim` is, by multiplying every `z` by √(`embedding_dim`/`z_ref_dim`) (`cfg.z_scale`), so `embedding_dim` can be varied with the variance held fixed. |
 | `likelihood_temp` | 2.0 | Amplitude of the sinusoids. Higher pushes the likelihood towards 0/1, making single observations more informative. |
 | `likelihood_freq` | 1.0 | Number of periods in each sinusoid. Higher partitions the realization axis more finely. |
+| `default_likelihood_offset` | 0.0 | The sinusoids' bias: one constant added to them, the same for every episode and variable. `0.0`: no bias. The sinusoids are shifted so that a pair's logit term averages 0 over episodes, and the logit does not drift with `n_contexts` (half the observations read 1 at any `n_contexts`). `"paper"`: the paper's construction, unshifted. It has a bias of about +0.58 at the defaults, so observations saturate towards 1 as `n_contexts` grows. A number `b`: the no-bias sinusoids plus `b`. `coggrid.likelihood.likelihood_offset_value(cfg)` gives the constant. |
+| `C_independent_likelihood_scaling` | `False` | `False`: the logit is a sum over the `n_contexts (n_contexts − 1) / 2` pairs, so its spread grows like √pairs and observations get more deterministic as `n_contexts` grows. `True`: the sinusoids are multiplied by pairs<sup>−1/4</sup> (each pair's term by pairs<sup>−1/2</sup>), so the logit's spread stays at 2 contexts'. No change at 2 contexts or fewer. |
 | `batch_size` | 1000 | Episodes per `sample_episodes` call by default, and per `CogGridEnv` refill. |
 | `n_held_out_vars` | `None` | Size of the held-out pool. `None` means `n_vars // 10`. Held-out variables are `range(n_held_out_vars)`. |
 | `allow_repeated_vars` | `False` | Whether one episode may activate the same variable twice. Two slots holding one variable can't be told apart, so a goal among them would be unidentifiable. When `False`, `n_contexts` may not exceed the smaller of the two pools. |
@@ -452,11 +454,18 @@ world = World(CogGridConfig(n_vars=500, n_contexts=4, seed=0))
 traces = run_observers(world.sample_episodes(1000, expose_likelihood=False))
 ```
 
-With many contexts the likelihood saturates. At the default
-`likelihood_temp=2.0`, about 0.6% of `p_obs__vals` are exactly 0 or 1 at 8 contexts,
-20% at 12, 55% at 16 and 99% at 32. Lowering `likelihood_temp` removes the
-saturation but not the drift: the mean logit grows with the number of pairs, so
+With many contexts the likelihood saturates: the logit is a sum over the pairs of
+active variables, so its spread grows like √pairs. At the default
+`likelihood_temp=2.0`, about 0.3% of `p_obs__vals` are exactly 0 or 1 at 12 contexts,
+2% at 16 and 15% at 32. `C_independent_likelihood_scaling=True` holds the spread at
+2 contexts' and removes the saturation at any `n_contexts`.
+
+The paper's construction (`default_likelihood_offset="paper"`) also drifts: its
+sinusoids carry a bias, so the mean logit grows with the number of pairs. There,
+about 0.5% of `p_obs__vals` are exactly 0 or 1 at 8 contexts, 20% at 12, 53% at 16
+and 99% at 32. Lowering `likelihood_temp` removes the saturation but not the drift:
 at 16 contexts even `likelihood_temp=0.6` leaves 89% of observations reading 1.
+Without the bias (the default) half the observations read 1 at any `n_contexts`.
 
 With `pip install "coggrid[torch]"` the joint observer can run on a CUDA GPU
 (not Apple's MPS, which has no float64), only when asked; coggrid itself never

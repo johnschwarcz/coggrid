@@ -3,6 +3,7 @@ keys and queries computed when :class:`~coggrid.World` is built, p_obs__vals com
 
     orthonormal_embeddings  ->  keys, queries                                 (n_vars, n_obs, dim)
     get_sinusoids           ->  sinusoids                                     (n_realizations, n_roll)
+        likelihood_offset_value, likelihood_C_scale: the constant added to them, and the factor they are multiplied by
     p_obs__vals             ->  p_obs__vals, interactions                     (batch_size, n_obs), (batch_size, n_obs, k)
     joint_likelihood        ->  P(obs = 1 | r) for every joint realization r  (batch_size, n_obs, R, ..., R)
     marginal_likelihood     ->  the same, averaged over the other variables   (batch_size, n_obs, n_ctx, R)
@@ -21,6 +22,8 @@ from .config import CogGridConfig
 __all__ = [
     "orthonormal_embeddings",
     "get_sinusoids",
+    "likelihood_offset_value",
+    "likelihood_C_scale",
     "soft_roll",
     "p_obs__vals",
     "joint_likelihood",
@@ -56,10 +59,71 @@ def orthonormal_embeddings(n_vars: int, n_observations: int, embedding_dim: int,
 def get_sinusoids(cfg: CogGridConfig) -> np.ndarray:
     """``(n_realizations, n_roll)``: row ``r`` is a sinusoid circularly shifted by ``r``.
     ``n_roll = 1 + 2 * n_realizations`` leaves the smoothing kernel room to wrap around instead of piling up at the edges.
+    The sinusoid is shifted by :func:`likelihood_offset_value` (``cfg.default_likelihood_offset``), then multiplied by
+    :func:`likelihood_C_scale` (``cfg.C_independent_likelihood_scaling``); with ``"paper"`` and ``False`` it is left exactly as built.
     """
-    grid = np.linspace(-1.0, 1.0, cfg.n_roll + 1)[1:]
-    base = cfg.likelihood_temp * np.sin(grid * np.pi * cfg.likelihood_freq)
+    base = _raw_sinusoid(cfg)
+    if cfg.default_likelihood_offset != "paper":
+        base = base + likelihood_offset_value(cfg)
+    if cfg.C_independent_likelihood_scaling:
+        base = base * likelihood_C_scale(cfg)
     return np.stack([np.roll(base, r) for r in range(cfg.n_realizations)])
+
+
+def likelihood_offset_value(cfg: CogGridConfig) -> float:
+    """The constant :func:`get_sinusoids` adds to the sinusoid, set by ``cfg.default_likelihood_offset``.
+
+    Why there is a bias to remove: the ``n_realizations`` realizations read only that many consecutive slots of the ``n_roll = 2 R + 1``
+    (about half the sinusoid's cycle), starting where the phase ``z`` puts them, and the phases of random unit embeddings sit near 0,
+    where that half is mostly positive. In the paper's construction a pair's logit term is the product of two such half-cycle means,
+    about +0.33 per pair at the defaults, so the logit drifts upward with the number of pairs.
+
+    ``"paper"``: 0.0, the paper's construction. A number ``b``: ``b`` minus the mean over realizations of the sinusoid read at phase ``z``,
+    averaged over the phases of independent random unit vectors (density proportional to ``(1 - z**2) ** ((embedding_dim - 3) / 2)``,
+    times :attr:`~coggrid.CogGridConfig.z_scale` when ``z_ref_dim`` is set). With ``b = 0`` (the default) a pair's term then has mean 0
+    over episodes, and the logit does not drift; the per-episode sum over pairs still spreads like a random walk
+    (see ``C_independent_likelihood_scaling``).
+
+    >>> from coggrid import CogGridConfig
+    >>> round(likelihood_offset_value(CogGridConfig()), 3)
+    -0.579
+    >>> likelihood_offset_value(CogGridConfig(default_likelihood_offset="paper"))
+    0.0
+    """
+    if cfg.default_likelihood_offset == "paper":
+        return 0.0
+    base = _raw_sinusoid(cfg)
+    sinusoids = np.stack([np.roll(base, r) for r in range(cfg.n_realizations)])
+    if cfg.embedding_dim == 1:  # a unit vector in one dimension is +-1, so z is +-1 with equal odds
+        z, weights = np.array([-1.0, 1.0]), np.array([0.5, 0.5])
+    else:
+        z = np.linspace(-1.0, 1.0, 4003)[1:-1]
+        weights = (1.0 - z**2) ** ((cfg.embedding_dim - 3) / 2)
+        weights /= weights.sum()
+    mean_over_realizations = soft_roll(z * cfg.z_scale, sinusoids).mean(axis=-1)
+    return float(cfg.default_likelihood_offset) - float(mean_over_realizations @ weights)
+
+
+def likelihood_C_scale(cfg: CogGridConfig) -> float:
+    """The factor :func:`get_sinusoids` multiplies the sinusoid by, set by ``cfg.C_independent_likelihood_scaling``.
+
+    On: ``pairs ** -0.25`` with ``pairs = n_contexts * (n_contexts - 1) / 2`` (at least 1), so each pair's logit term, a product of two
+    sinusoids, is scaled by ``pairs ** -0.5`` and the logit's spread over episodes stays at 2 contexts'. Off (the default): 1.0.
+
+    >>> from coggrid import CogGridConfig
+    >>> likelihood_C_scale(CogGridConfig(n_contexts=5, C_independent_likelihood_scaling=True)) == 10 ** -0.25
+    True
+    """
+    if not cfg.C_independent_likelihood_scaling:
+        return 1.0
+    pairs = max(1, cfg.n_contexts * (cfg.n_contexts - 1) // 2)
+    return float(pairs) ** -0.25
+
+
+def _raw_sinusoid(cfg: CogGridConfig) -> np.ndarray:
+    """``(n_roll,)``: the paper's sinusoid, before any offset or scaling."""
+    grid = np.linspace(-1.0, 1.0, cfg.n_roll + 1)[1:]
+    return cfg.likelihood_temp * np.sin(grid * np.pi * cfg.likelihood_freq)
 
 
 def soft_roll(phase: np.ndarray, sinusoids: np.ndarray) -> np.ndarray:

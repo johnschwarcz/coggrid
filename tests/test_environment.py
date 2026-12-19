@@ -365,18 +365,21 @@ class TestPhaseStructure:
 
     def test_the_shift_is_linear_in_the_interaction_phase(self):
         """The outer vector's Fourier phase advances by ``-2*pi*likelihood_freq*z``, with fixed amplitude."""
-        from coggrid.likelihood import get_sinusoids, soft_roll
+        from coggrid.likelihood import get_sinusoids, likelihood_offset_value, soft_roll
 
         for freq in (1.0, 2.0):
             cfg = CogGridConfig(n_vars=60, n_realizations=10,
                                 likelihood_freq=freq, seed=0)
             sinusoids = get_sinusoids(cfg)
+            # The offset adds one constant to every outer vector, whatever z is. Take it off:
+            # this sum runs over the R realizations only, not a whole period, so it is not blind to constants.
+            offset = likelihood_offset_value(cfg)
             r = np.arange(cfg.n_realizations)
             basis = np.exp(-2j * np.pi * freq * r / cfg.n_roll)
 
             zs = np.linspace(-0.45, 0.45, 31)
             comp = np.array([
-                basis @ soft_roll(np.array(z), sinusoids)
+                basis @ (soft_roll(np.array(z), sinusoids) - offset)
                 for z in zs
             ])
             slope, intercept = np.polyfit(zs, np.unwrap(np.angle(comp)), 1)
@@ -712,7 +715,8 @@ class TestReproducibility:
             "'embedding_dim': 10, 'likelihood_temp': np.float64(2.0), 'likelihood_freq': np.float32(1.0), 'batch_size': 1000, "
             "'n_held_out_vars': np.int64(8), 'allow_repeated_vars': np.False_, 'seed': np.int64(0)}"
         )
-        assert load(old).cfg == batch.cfg
+        # Saved before default_likelihood_offset existed, so drawn with the paper's sinusoids.
+        assert load(old).cfg == batch.cfg.replace(default_likelihood_offset="paper")
         with pytest.raises(ValueError):  # any other call is still refused
             load(old.replace("np.int64(80)", "int(80)"))
 

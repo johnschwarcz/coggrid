@@ -39,6 +39,16 @@ class CogGridConfig:
         An int fixes ``Var(z) = 1 / z_ref_dim`` whatever ``embedding_dim`` is, by multiplying every ``z`` by :attr:`z_scale`, so that ``embedding_dim`` can vary with ``Var(z)`` held fixed.
     likelihood_temp: Amplitude of the sinusoids; larger pushes the likelihood towards 0/1.
     likelihood_freq: Number of periods in each sinusoid.
+    default_likelihood_offset: The sinusoids' bias: one constant added to them, the same for every episode and variable
+        (:func:`~coggrid.likelihood.likelihood_offset_value`). ``0`` (the default): no bias. The sinusoids are shifted so that, averaged over the
+        realizations and over the interaction phases of random embeddings, they are 0, so a pair's logit term has mean 0 and the logit does not
+        drift with ``n_contexts``. ``"paper"``: the construction of arXiv:2603.27134, unshifted. It carries a bias of about +0.58 at the defaults
+        (+0.33 per pair term), so the logit drifts upward with the number of pairs and observations saturate towards 1 as ``n_contexts`` grows.
+        A number ``b``: the no-bias sinusoids plus ``b`` (a pair's term then has mean ``b ** 2``).
+    C_independent_likelihood_scaling: Off by default: the logit is a sum over the ``n_contexts * (n_contexts - 1) / 2`` pairs, so its spread grows
+        like ``sqrt(pairs)`` and observations get more deterministic as ``n_contexts`` grows. On: the sinusoids are multiplied by ``pairs ** -0.25``
+        (each pair's term by ``pairs ** -0.5``), so the logit's spread stays at 2 contexts'; the same as ``likelihood_temp * pairs ** -0.25``.
+        No change at ``n_contexts <= 2``. Applied after the offset.
     batch_size: Episodes per :meth:`~coggrid.World.sample_episodes` call (and per refill of :class:`~coggrid.CogGridEnv`) when no number is given.
     n_held_out_vars: Size of the held-out pool, ``range(n_held_out_vars)``; the rest are training variables. ``None`` means ``n_vars // 10``.
     allow_repeated_vars: Whether one episode may activate the same variable twice.  Off by default: two slots holding one variable cannot be told apart.
@@ -57,7 +67,9 @@ class CogGridConfig:
     n_held_out_vars: int | None = None
     allow_repeated_vars: bool = False
     seed: int | None = None
-    z_ref_dim: int | None = None  # last, so that positional arguments keep their meaning
+    z_ref_dim: int | None = None  # this and the fields below come last, so that positional arguments keep their meaning
+    default_likelihood_offset: float | str = 0.0
+    C_independent_likelihood_scaling: bool = False
 
     def __post_init__(self) -> None:
         # NumPy scalars (a sweep over np.linspace, say) become the Python numbers they hold: EpisodeBatch.save stores the config's repr,
@@ -86,6 +98,18 @@ class CogGridConfig:
                 raise ValueError(f"{name} must be a finite number, got {value!r}")
         if self.likelihood_temp <= 0:
             raise ValueError(f"likelihood_temp must be > 0, got {self.likelihood_temp}")
+        offset = self.default_likelihood_offset
+        if isinstance(offset, str):
+            valid = offset == "paper"
+        else:
+            try:
+                valid = isinstance(offset, (int, float)) and not isinstance(offset, bool) and math.isfinite(offset)
+            except OverflowError:  # an int past the largest float
+                valid = False
+        if not valid:
+            raise ValueError(f"default_likelihood_offset must be a finite number or 'paper', got {offset!r}")
+        if not isinstance(self.C_independent_likelihood_scaling, bool):
+            raise ValueError(f"C_independent_likelihood_scaling must be a bool, got {self.C_independent_likelihood_scaling!r}")
 
         # Resolve the "auto" default once, so every reader downstream sees an int.
         held_out = self.n_vars // 10 if self.n_held_out_vars is None else self.n_held_out_vars

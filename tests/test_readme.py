@@ -90,7 +90,7 @@ def _table_rows(header: str) -> dict[str, str]:
                 break
             continue
         cells = [c.strip() for c in line.strip("|").split("|")]
-        name = re.fullmatch(r"`([a-z_]+)`", cells[0])
+        name = re.fullmatch(r"`([A-Za-z_]+)`", cells[0])
         if name:
             rows[name.group(1)] = cells[1].strip("`")
     return rows

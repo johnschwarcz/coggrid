@@ -223,9 +223,11 @@ class EpisodeBatch:
             def table(name: str) -> np.ndarray | None:
                 return data[name] if name in data.files else None
 
-            config = _NumpyScalars().visit(ast.parse(str(data["_config"][0]), mode="eval"))
+            config = ast.literal_eval(_NumpyScalars().visit(ast.parse(str(data["_config"][0]), mode="eval")))
+            # Files from before default_likelihood_offset existed (coggrid 0.5 and earlier) were drawn with the paper's sinusoids.
+            config.setdefault("default_likelihood_offset", "paper")
             return cls(
-                cfg=CogGridConfig(**ast.literal_eval(config)),
+                cfg=CogGridConfig(**config),
                 split=str(data["_split"][0]),  # type: ignore[arg-type]
                 ctx_inds=data["ctx_inds"],
                 goal_ind=data["goal_ind"],
