@@ -75,8 +75,8 @@ def _sinusoid_shift(cfg: CogGridConfig) -> float:
 
 
 def likelihood_factor(cfg: CogGridConfig) -> float:
-    """Sinusoids are scaled, so that the logit's standard deviation is ``fixed_logit_std`` when not ``None`` (1.0 when it is).
-    The sinusoid's amplitude cancels out, so ``likelihood_temp`` then has no effect.
+    """Sinusoids are scaled, so that the logit's standard deviation is ``fixed_logit_std`` when not ``None``.
+    When it is ``None`` nothing is scaled, and this returns 1.0. When it is set, the sinusoid's amplitude cancels out, so ``likelihood_temp`` has no effect.
 
     Exact, from the moments of the sinusoid ``v`` (bias ``b``) over the realizations and the phases of random embeddings. One context: the logit is
     ``v`` itself. More: it is a sum over the pairs of ``v_ab(r_a) v_ba(r_b)``, whose phases are independent, so with ``P`` pairs its variance is
@@ -106,9 +106,9 @@ def _sinusoid_moments(cfg: CogGridConfig) -> tuple[float, float, float]:
     sinusoids = np.stack([np.roll(base, r) for r in range(cfg.n_realizations)])
     if cfg.embedding_dim == 1:  # a unit vector in one dimension is +-1, so z is +-1 with equal odds
         z, weights = np.array([-1.0, 1.0]), np.array([0.5, 0.5])
-    else:
-        z = np.linspace(-1.0, 1.0, 4003)[1:-1]
-        weights = (1.0 - z**2) ** ((cfg.embedding_dim - 3) / 2)
+    else:  # z = cos(angle between the two vectors), and the angle has density proportional to sin(angle) ** (embedding_dim - 2)
+        angle = (np.arange(4000) + 0.5) * (np.pi / 4000)
+        z, weights = np.cos(angle), np.sin(angle) ** (cfg.embedding_dim - 2)
         weights /= weights.sum()
     read = soft_roll(z * cfg.z_factor, sinusoids)  # (phases, realizations)
     bias = float(read.mean(axis=-1) @ weights)
