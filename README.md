@@ -62,7 +62,7 @@ Each episode:
 | `joint_likelihood` | `(batch_size, n_observations, n_realizations, ...)` | `P(observation = 1)` given each joint realization — what the joint observer uses. `None` with `expose_likelihood=False`. |
 | `marginal_likelihood` | `(batch_size, n_observations, n_contexts, n_realizations)` | The same for each variable's realizations after marginalizing over all others — what the naive observer uses. `None` with `expose_likelihood=False`. |
 | `p_obs__vals` | `(batch_size, n_observations)` | `P(observation = 1)` given `ctx_vals` (read `__` as "given"): `joint_likelihood` at `ctx_vals`, what actually generated `observations`. |
-| `interactions` | `(batch_size, n_observations, k)` | Interaction phases `z`, one per ordered pair of active variables: `k = n_contexts * (n_contexts - 1)`, or 1 with a single context. Multiplied by `cfg.z_scale` when `z_ref_dim` is set. |
+| `interactions` | `(batch_size, n_observations, k)` | Interaction phases `z`, one per ordered pair of active variables: `k = n_contexts * (n_contexts - 1)`, or 1 with a single context. Multiplied by `cfg.z_factor` when `fixed_z_std` is set. |
 
 A learning agent should see only `ctx_inds`, `goal_ind` and `observations` (and optionally `interactions` if they are not to be learned).
 
@@ -170,9 +170,11 @@ pytest
 | `n_observations` | 5 | Binary observation channels. |
 | `n_steps` | 30 | Observation samples per episode — the horizon. |
 | `embedding_dim` | 30 | Length of each key/query vector. Must be ≥ `n_observations`, since they are orthogonalized across channels. |
-| `z_ref_dim` | `None` | Optional. `None` leaves each interaction phase `z` (one variable's key dotted with another's query) as it is, so its variance is 1/`embedding_dim`. An int fixes the variance at 1/`z_ref_dim` whatever `embedding_dim` is, by multiplying every `z` by √(`embedding_dim`/`z_ref_dim`) (`cfg.z_scale`), so `embedding_dim` can be varied with the variance held fixed. |
-| `likelihood_temp` | 2.0 | Amplitude of the sinusoids. Higher pushes the likelihood towards 0/1, making single observations more informative. |
+| `fixed_z_std` | `None` | Optional. `None` leaves each interaction phase `z` (one variable's key dotted with another's query) as it is, so its standard deviation is 1/√`embedding_dim` (about 0.18 at the default 30). A number holds the standard deviation at that number whatever `embedding_dim` is, by multiplying every `z` by `fixed_z_std`·√`embedding_dim` (`cfg.z_factor`), so `embedding_dim` can be varied with the phases' spread held fixed. |
+| `fixed_logit_std` | `None` | Optional. `None` leaves the logit a plain sum over the `n_contexts (n_contexts − 1) / 2` pairs of active variables, so its standard deviation grows like √pairs (about 1.6 at 2 contexts with the defaults) and observations get more deterministic as `n_contexts` grows. A number holds the logit's standard deviation at that number whatever `n_contexts` is, by scaling the sinusoids about their bias (computed exactly), so `n_contexts` can be varied with the spread held fixed. `likelihood_temp` then has no effect. |
+| `likelihood_temp` | 2.0 | Amplitude of the sinusoids. Higher pushes the likelihood towards 0/1, making single observations more informative. No effect when `fixed_logit_std` is set. |
 | `likelihood_freq` | 1.0 | Number of periods in each sinusoid. Higher partitions the realization axis more finely. |
+| `likelihood_offset` | 0.0 | The sinusoids' bias: their mean over the realizations and over the interaction phases of random embeddings. 0 means no bias, so a pair's logit term averages 0 over episodes and the logit does not drift with `n_contexts`: half the observations read 1 at any `n_contexts`. (The paper's sinusoids were shifted by 0.579.) |
 | `batch_size` | 1000 | Episodes per `sample_episodes` call by default, and per `CogGridEnv` refill. |
 | `n_held_out_vars` | `None` | Size of the held-out pool. `None` means `n_vars // 10`. Held-out variables are `range(n_held_out_vars)`. |
 | `allow_repeated_vars` | `False` | Whether one episode may activate the same variable twice. Two slots holding one variable can't be told apart, so a goal among them would be unidentifiable. When `False`, `n_contexts` may not exceed the smaller of the two pools. |
@@ -451,12 +453,6 @@ episodes = many.sample_episodes(1000, expose_likelihood=False)   # 10^16-wide ta
 world = World(CogGridConfig(n_vars=500, n_contexts=4, seed=0))
 traces = run_observers(world.sample_episodes(1000, expose_likelihood=False))
 ```
-
-With many contexts the likelihood saturates. At the default
-`likelihood_temp=2.0`, about 0.6% of `p_obs__vals` are exactly 0 or 1 at 8 contexts,
-20% at 12, 55% at 16 and 99% at 32. Lowering `likelihood_temp` removes the
-saturation but not the drift: the mean logit grows with the number of pairs, so
-at 16 contexts even `likelihood_temp=0.6` leaves 89% of observations reading 1.
 
 With `pip install "coggrid[torch]"` the joint observer can run on a CUDA GPU
 (not Apple's MPS, which has no float64), only when asked; coggrid itself never

@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import ast
+import math
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
@@ -44,6 +45,15 @@ class _NumpyScalars(ast.NodeTransformer):
         if isinstance(node.value, ast.Name) and node.value.id == "np" and node.attr in ("True_", "False_"):
             return ast.Constant(node.attr == "True_")
         return node
+
+
+def _from_older_versions(config: dict[str, Any]) -> dict[str, Any]:
+    if "z_ref_dim" in config:
+        d = config.pop("z_ref_dim")
+        config["fixed_z_std"] = None if d is None else 1 / math.sqrt(d)
+    if "likelihood_offset" not in config:
+        config["likelihood_offset"] = likelihood._sinusoid_moments(CogGridConfig(**config))[0]
+    return config
 
 
 def _default_embeddings(cfg: CogGridConfig, rng: np.random.Generator) -> tuple[np.ndarray, np.ndarray]:
@@ -225,7 +235,7 @@ class EpisodeBatch:
 
             config = _NumpyScalars().visit(ast.parse(str(data["_config"][0]), mode="eval"))
             return cls(
-                cfg=CogGridConfig(**ast.literal_eval(config)),
+                cfg=CogGridConfig(**_from_older_versions(ast.literal_eval(config))),
                 split=str(data["_split"][0]),  # type: ignore[arg-type]
                 ctx_inds=data["ctx_inds"],
                 goal_ind=data["goal_ind"],
