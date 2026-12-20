@@ -12,6 +12,7 @@ keys and queries computed when :class:`~coggrid.World` is built, p_obs__vals com
 
 from __future__ import annotations
 
+import functools
 import math
 from collections.abc import Callable
 
@@ -99,6 +100,7 @@ def likelihood_factor(cfg: CogGridConfig) -> float:
     return math.sqrt(u)
 
 
+@functools.lru_cache(maxsize=128)  # a config is immutable, and the observers rebuild tables a few episodes at a time
 def _sinusoid_moments(cfg: CogGridConfig) -> tuple[float, float, float]:
     """The unshifted sinusoid's bias, its variance about it, and the variance of its per-realization means.
     Averaged over the realizations and over the phases of independent random unit embeddings."""
