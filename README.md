@@ -62,7 +62,7 @@ Each episode:
 | `joint_likelihood` | `(batch_size, n_observations, n_realizations, ...)` | `P(observation = 1)` given each joint realization — what the joint observer uses. `None` with `expose_likelihood=False`. |
 | `marginal_likelihood` | `(batch_size, n_observations, n_contexts, n_realizations)` | The same for each variable's realizations after marginalizing over all others — what the naive observer uses. `None` with `expose_likelihood=False`. |
 | `p_obs__vals` | `(batch_size, n_observations)` | `P(observation = 1)` given `ctx_vals` (read `__` as "given"): `joint_likelihood` at `ctx_vals`, what actually generated `observations`. |
-| `interactions` | `(batch_size, n_observations, k)` | Interaction phases `z`, one per ordered pair of active variables: `k = n_contexts * (n_contexts - 1)`, or 1 with a single context. Multiplied by `cfg.z_scale` when `fixed_z_scale` is set. |
+| `interactions` | `(batch_size, n_observations, k)` | Interaction phases `z`, one per ordered pair of active variables: `k = n_contexts * (n_contexts - 1)`, or 1 with a single context. Multiplied by `cfg.z_factor` when `fixed_z_scale` is set. |
 
 A learning agent should see only `ctx_inds`, `goal_ind` and `observations` (and optionally `interactions` if they are not to be learned).
 
@@ -170,8 +170,8 @@ pytest
 | `n_observations` | 5 | Binary observation channels. |
 | `n_steps` | 30 | Observation samples per episode — the horizon. |
 | `embedding_dim` | 30 | Length of each key/query vector. Must be ≥ `n_observations`, since they are orthogonalized across channels. |
-| `fixed_z_scale` | `None` | Optional. `None` leaves each interaction phase `z` (one variable's key dotted with another's query) as it is, so its variance is 1/`embedding_dim`. An int `d` fixes the variance at 1/`d` whatever `embedding_dim` is, by multiplying every `z` by √(`embedding_dim`/`d`) (`cfg.z_scale`), so `embedding_dim` can be varied with the variance held fixed. |
-| `fixed_likelihood_scale` | `None` | Optional. `None` leaves the logit a plain sum over the `n_contexts (n_contexts − 1) / 2` pairs of active variables, so its spread grows like √pairs and observations get more deterministic as `n_contexts` grows. An int `c` fixes the spread at `c` contexts' whatever `n_contexts` is, by multiplying the sinusoids by (pairs(`c`)/pairs(`n_contexts`))<sup>1/4</sup> (`cfg.likelihood_scale`), so `n_contexts` can be varied with the spread held fixed. |
+| `fixed_z_scale` | `None` | Optional. `None` leaves each interaction phase `z` (one variable's key dotted with another's query) as it is, so its standard deviation is 1/√`embedding_dim` (about 0.18 at the default 30). A number holds the standard deviation at that number whatever `embedding_dim` is, by multiplying every `z` by `fixed_z_scale`·√`embedding_dim` (`cfg.z_factor`), so `embedding_dim` can be varied with the phases' spread held fixed. |
+| `fixed_likelihood_scale` | `None` | Optional. `None` leaves the logit a plain sum over the `n_contexts (n_contexts − 1) / 2` pairs of active variables, so its standard deviation grows like √pairs (about 1.6 at 2 contexts with the defaults) and observations get more deterministic as `n_contexts` grows. A number holds the logit's standard deviation at that number whatever `n_contexts` is, by scaling the sinusoids about their bias (`cfg.likelihood_factor`, computed exactly), so `n_contexts` can be varied with the spread held fixed. `likelihood_temp` then no longer sets the spread. |
 | `likelihood_temp` | 2.0 | Amplitude of the sinusoids. Higher pushes the likelihood towards 0/1, making single observations more informative. |
 | `likelihood_freq` | 1.0 | Number of periods in each sinusoid. Higher partitions the realization axis more finely. |
 | `default_likelihood_offset` | 0.0 | The sinusoids' bias: their mean over the realizations and over the interaction phases of random embeddings. 0 means no bias, so a pair's logit term averages 0 over episodes and the logit does not drift with `n_contexts`: half the observations read 1 at any `n_contexts`. (The paper's sinusoids were not shifted: about 0.579 at the default settings.) |
@@ -457,8 +457,9 @@ traces = run_observers(world.sample_episodes(1000, expose_likelihood=False))
 With many contexts the likelihood saturates: the logit is a sum over the pairs of
 active variables, so its spread grows like √pairs. At the default
 `likelihood_temp=2.0`, about 0.3% of `p_obs__vals` are exactly 0 or 1 at 12 contexts,
-2% at 16 and 15% at 32. `fixed_likelihood_scale=2` holds the spread at 2 contexts'
-and removes the saturation at any `n_contexts`.
+2% at 16 and 15% at 32. `fixed_likelihood_scale=1.6` holds the logit's standard
+deviation at 1.6, about its value at 2 contexts, and removes the saturation at any
+`n_contexts`.
 
 A bias makes it worse: the mean logit then grows with the number of pairs. With the
 paper's unshifted sinusoids (`default_likelihood_offset≈0.579`), about 0.5% of

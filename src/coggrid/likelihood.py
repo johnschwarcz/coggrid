@@ -3,7 +3,7 @@ keys and queries computed when :class:`~coggrid.World` is built, p_obs__vals com
 
     orthonormal_embeddings  ->  keys, queries                                 (n_vars, n_obs, dim)
     get_sinusoids           ->  sinusoids                                     (n_realizations, n_roll)
-        likelihood_offset_value, cfg.likelihood_scale: the constant added to them, and the factor they are multiplied by
+        likelihood_offset_value, likelihood_factor: the constant added to them, and the factor they are scaled by about their bias
     p_obs__vals             ->  p_obs__vals, interactions                     (batch_size, n_obs), (batch_size, n_obs, k)
     joint_likelihood        ->  P(obs = 1 | r) for every joint realization r  (batch_size, n_obs, R, ..., R)
     marginal_likelihood     ->  the same, averaged over the other variables   (batch_size, n_obs, n_ctx, R)
@@ -23,6 +23,7 @@ __all__ = [
     "orthonormal_embeddings",
     "get_sinusoids",
     "likelihood_offset_value",
+    "likelihood_factor",
     "soft_roll",
     "p_obs__vals",
     "joint_likelihood",
@@ -58,12 +59,14 @@ def orthonormal_embeddings(n_vars: int, n_observations: int, embedding_dim: int,
 def get_sinusoids(cfg: CogGridConfig) -> np.ndarray:
     """``(n_realizations, n_roll)``: row ``r`` is a sinusoid circularly shifted by ``r``.
     ``n_roll = 1 + 2 * n_realizations`` leaves the smoothing kernel room to wrap around instead of piling up at the edges.
-    The sinusoid is shifted by :func:`likelihood_offset_value`, then multiplied by :attr:`~coggrid.CogGridConfig.likelihood_scale`
-    when ``cfg.fixed_likelihood_scale`` is set.
+    Its bias is ``cfg.default_likelihood_offset`` (:func:`likelihood_offset_value` is the constant added) and, when ``cfg.fixed_likelihood_scale``
+    is set, it is scaled about that bias by :func:`likelihood_factor`.
     """
-    base = _raw_sinusoid(cfg) + likelihood_offset_value(cfg)
-    if cfg.fixed_likelihood_scale is not None:
-        base = base * cfg.likelihood_scale
+    if cfg.fixed_likelihood_scale is None:
+        base = _raw_sinusoid(cfg) + likelihood_offset_value(cfg)
+    else:
+        bias = _sinusoid_moments(cfg)[0]
+        base = likelihood_factor(cfg) * (_raw_sinusoid(cfg) - bias) + cfg.default_likelihood_offset
     return np.stack([np.roll(base, r) for r in range(cfg.n_realizations)])
 
 
@@ -71,7 +74,7 @@ def likelihood_offset_value(cfg: CogGridConfig) -> float:
     """The constant :func:`get_sinusoids` adds to the sinusoid, so that its bias is ``cfg.default_likelihood_offset``.
 
     The bias is the sinusoid's mean over the realizations, averaged over the interaction phases of independent random unit embeddings
-    (density proportional to ``(1 - z**2) ** ((embedding_dim - 3) / 2)``, times :attr:`~coggrid.CogGridConfig.z_scale`).
+    (density proportional to ``(1 - z**2) ** ((embedding_dim - 3) / 2)``, times :attr:`~coggrid.CogGridConfig.z_factor`).
     The realizations read only ``n_realizations`` consecutive slots of the ``n_roll = 2 R + 1`` (about half the cycle), and phases sit near 0,
     where that half is mostly positive: unshifted, the bias is about +0.579 at the defaults, +0.33 per pair term, so the logit drifts upward
     with the number of pairs. With a bias of 0 (the default) a pair's term has mean 0 over episodes and the logit does not drift; the
@@ -81,11 +84,37 @@ def likelihood_offset_value(cfg: CogGridConfig) -> float:
     >>> round(likelihood_offset_value(CogGridConfig()), 3)
     -0.579
     """
-    return float(cfg.default_likelihood_offset) - _sinusoid_bias(cfg)
+    return float(cfg.default_likelihood_offset) - _sinusoid_moments(cfg)[0]
 
 
-def _sinusoid_bias(cfg: CogGridConfig) -> float:
-    """The unshifted sinusoid's bias: its mean over the realizations, averaged over the phases of random unit embeddings."""
+def likelihood_factor(cfg: CogGridConfig) -> float:
+    """The factor :func:`get_sinusoids` scales the sinusoid by about its bias, so that the logit's standard deviation is ``cfg.fixed_likelihood_scale``.
+    1.0 when that is ``None``.
+
+    Exact, from the moments of the sinusoid ``v`` (bias ``b``) over the realizations and the phases of random embeddings. One context: the logit is
+    ``v`` itself. More: it is a sum over the pairs of ``v_ab(r_a) v_ba(r_b)``, whose phases are independent, so with ``P`` pairs its variance is
+    ``P (E[v^2]^2 - b^4) + C (C - 1) (C - 2) b^2 (E_r[E_z v]^2 - b^2)``; the second term, from pairs that share a variable, vanishes without a bias.
+
+    >>> from coggrid import CogGridConfig
+    >>> round(likelihood_factor(CogGridConfig(n_contexts=4, fixed_likelihood_scale=1.5)), 3)
+    0.622
+    """
+    if cfg.fixed_likelihood_scale is None:
+        return 1.0
+    _, var, var_r = _sinusoid_moments(cfg)  # of the unscaled sinusoid about its bias: over realizations and phases, and of its per-realization mean
+    target, b, c = float(cfg.fixed_likelihood_scale), float(cfg.default_likelihood_offset), cfg.n_contexts
+    if c == 1:
+        return target / math.sqrt(var)
+    pairs, shared = c * (c - 1) // 2, c * (c - 1) * (c - 2)
+    # The variance is a quadratic in u = factor**2:  pairs var^2 u^2 + (2 pairs var b^2 + shared b^2 var_r) u = target^2.
+    lin = 2 * pairs * var * b**2 + shared * b**2 * var_r
+    u = 2 * target**2 / (lin + math.sqrt(lin**2 + 4 * pairs * var**2 * target**2))
+    return math.sqrt(u)
+
+
+def _sinusoid_moments(cfg: CogGridConfig) -> tuple[float, float, float]:
+    """The unshifted sinusoid's bias, its variance about it, and the variance of its per-realization means.
+    Averaged over the realizations and over the phases of independent random unit embeddings."""
     base = _raw_sinusoid(cfg)
     sinusoids = np.stack([np.roll(base, r) for r in range(cfg.n_realizations)])
     if cfg.embedding_dim == 1:  # a unit vector in one dimension is +-1, so z is +-1 with equal odds
@@ -94,7 +123,11 @@ def _sinusoid_bias(cfg: CogGridConfig) -> float:
         z = np.linspace(-1.0, 1.0, 4003)[1:-1]
         weights = (1.0 - z**2) ** ((cfg.embedding_dim - 3) / 2)
         weights /= weights.sum()
-    return float(soft_roll(z * cfg.z_scale, sinusoids).mean(axis=-1) @ weights)
+    read = soft_roll(z * cfg.z_factor, sinusoids)  # (phases, realizations)
+    bias = float(read.mean(axis=-1) @ weights)
+    var = float(((read - bias) ** 2).mean(axis=-1) @ weights)
+    var_r = float(((weights @ read - bias) ** 2).mean())
+    return bias, var, var_r
 
 
 def _raw_sinusoid(cfg: CogGridConfig) -> np.ndarray:
@@ -120,7 +153,7 @@ def soft_roll(phase: np.ndarray, sinusoids: np.ndarray) -> np.ndarray:
 def p_obs__vals(cfg: CogGridConfig, keys: np.ndarray, queries: np.ndarray, ctx_inds: np.ndarray, ctx_vals: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """``P(obs = 1 | ctx_vals)``, ``(batch_size, n_observations)``: the probabilities that generate the observations, and the ``interactions`` behind them.
     ``interactions``, ``(batch_size, n_observations, k)``, is the phase of each ordered pair of active variables, in the order ``(0,1), (1,0), (0,2), (2,0), ...``:
-    one variable's key dotted with the other's query, times ``cfg.z_scale`` when ``cfg.fixed_z_scale`` is set.
+    one variable's key dotted with the other's query, times ``cfg.z_factor`` when ``cfg.fixed_z_scale`` is set.
     """
     ctx_inds = np.asarray(ctx_inds)
     if ctx_inds.shape[1] != cfg.n_contexts:
@@ -129,8 +162,8 @@ def p_obs__vals(cfg: CogGridConfig, keys: np.ndarray, queries: np.ndarray, ctx_i
     # Pairs per chunk: each holds n_obs x (sinusoid length or embedding width) numbers.
     chunk = max(1, _CHUNK_CELLS // (cfg.n_observations * max(cfg.n_roll, cfg.embedding_dim)))
     phases, index = _distinct_phases(keys, queries, ctx_inds, chunk)
-    if cfg.fixed_z_scale is not None:  # Var(z) fixed at 1 / fixed_z_scale rather than 1 / embedding_dim
-        phases *= cfg.z_scale
+    if cfg.fixed_z_scale is not None:  # standard deviation fixed_z_scale rather than 1 / sqrt(embedding_dim)
+        phases *= cfg.z_factor
     # Each distinct pair's outer vector, laid out (pair, realization, channel).
     outer_vecs = np.empty((phases.shape[0], cfg.n_realizations, phases.shape[1]))
     for lo in range(0, phases.shape[0], chunk):

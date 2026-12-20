@@ -35,11 +35,13 @@ class CogGridConfig:
     n_observations: Binary observation channels.
     n_steps: Observation samples per episode (the horizon).
     embedding_dim: Length of each key/query embedding; at least ``n_observations``, since embeddings are orthogonalized across channels.
-    fixed_z_scale: Optional. ``None`` (the default) leaves each interaction phase ``z = <key, query>`` as it is: for unit vectors, ``Var(z) = 1 / embedding_dim``.
-        An int ``d`` fixes ``Var(z) = 1 / d`` whatever ``embedding_dim`` is, by multiplying every ``z`` by :attr:`z_scale`, so that ``embedding_dim`` can vary with ``Var(z)`` held fixed.
-    fixed_likelihood_scale: Optional. ``None`` (the default) leaves the logit a plain sum over the ``n_contexts * (n_contexts - 1) / 2`` pairs, so its spread
-        grows like ``sqrt(pairs)`` and observations get more deterministic as ``n_contexts`` grows. An int ``c`` fixes the spread at ``c`` contexts' whatever
-        ``n_contexts`` is, by multiplying the sinusoids by :attr:`likelihood_scale`, so that ``n_contexts`` can vary with the spread held fixed.
+    fixed_z_scale: Optional. ``None`` (the default) leaves each interaction phase ``z = <key, query>`` as it is: for unit vectors its standard deviation is
+        ``1 / sqrt(embedding_dim)``, about 0.18 at the default 30. A number holds the standard deviation at that number whatever ``embedding_dim`` is,
+        by multiplying every ``z`` by :attr:`z_factor`, so that ``embedding_dim`` can vary with the phases' spread held fixed.
+    fixed_likelihood_scale: Optional. ``None`` (the default) leaves the logit a plain sum over the ``n_contexts * (n_contexts - 1) / 2`` pairs, so its standard
+        deviation grows like ``sqrt(pairs)`` (about 1.6 at 2 contexts with the defaults) and observations get more deterministic as ``n_contexts`` grows.
+        A number holds the logit's standard deviation at that number whatever ``n_contexts`` is, by scaling the sinusoids about their bias by
+        :attr:`likelihood_factor`, so that ``n_contexts`` can vary with the spread held fixed. ``likelihood_temp`` then no longer sets the spread.
     likelihood_temp: Amplitude of the sinusoids; larger pushes the likelihood towards 0/1.
     likelihood_freq: Number of periods in each sinusoid.
     default_likelihood_offset: The sinusoids' bias: their mean over the realizations and over the interaction phases of random embeddings
@@ -64,8 +66,8 @@ class CogGridConfig:
     n_held_out_vars: int | None = None
     allow_repeated_vars: bool = False
     seed: int | None = None
-    fixed_z_scale: int | None = None  # this and the fields below come last, so that positional arguments keep their meaning
-    fixed_likelihood_scale: int | None = None
+    fixed_z_scale: float | None = None  # this and the fields below come last, so that positional arguments keep their meaning
+    fixed_likelihood_scale: float | None = None
     default_likelihood_offset: float = 0.0
 
     def __post_init__(self) -> None:
@@ -82,8 +84,12 @@ class CogGridConfig:
                 raise ValueError(f"{name} must be a positive int, got {value!r}")
         for name in ("fixed_z_scale", "fixed_likelihood_scale"):
             value = getattr(self, name)
-            if value is not None and (isinstance(value, bool) or not isinstance(value, (int, np.integer)) or value < 1):
-                raise ValueError(f"{name} must be None or a positive int, got {value!r}")
+            try:
+                valid = value is None or (isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value > 0)
+            except OverflowError:  # an int past the largest float
+                valid = False
+            if not valid:
+                raise ValueError(f"{name} must be None or a positive number, got {value!r}")
         if self.embedding_dim < self.n_observations:
             raise ValueError(f"embedding_dim ({self.embedding_dim}) must be >= n_observations ({self.n_observations}).")
         for name in ("likelihood_temp", "likelihood_freq"):
@@ -125,21 +131,18 @@ class CogGridConfig:
         return self.n_vars - self.n_held_out_vars
 
     @property
-    def z_scale(self) -> float:
-        """Factor every interaction phase ``z = <key, query>`` is multiplied by: ``sqrt(embedding_dim / fixed_z_scale)``, or 1.0 when ``fixed_z_scale`` is ``None``."""
-        return 1.0 if self.fixed_z_scale is None else math.sqrt(self.embedding_dim / self.fixed_z_scale)
+    def z_factor(self) -> float:
+        """Factor every interaction phase ``z = <key, query>`` is multiplied by: ``fixed_z_scale * sqrt(embedding_dim)``, or 1.0 when ``fixed_z_scale`` is ``None``."""
+        return 1.0 if self.fixed_z_scale is None else self.fixed_z_scale * math.sqrt(self.embedding_dim)
 
     @property
-    def likelihood_scale(self) -> float:
-        """Factor the sinusoids are multiplied by: ``(pairs(fixed_likelihood_scale) / pairs(n_contexts)) ** 0.25``, or 1.0 when ``fixed_likelihood_scale`` is ``None``.
-        ``pairs(c) = c * (c - 1) / 2``, at least 1. Each pair's logit term, a product of two sinusoids, is scaled by its square."""
-        if self.fixed_likelihood_scale is None:
-            return 1.0
+    def likelihood_factor(self) -> float:
+        """Factor the sinusoids are scaled by about their bias, so that the logit's standard deviation is ``fixed_likelihood_scale``; 1.0 when that is ``None``.
+        Computed exactly from the sinusoid's moments over the realizations and the phases of random embeddings (:func:`coggrid.likelihood.likelihood_factor`)."""
+        # Deferred: likelihood imports this module.
+        from .likelihood import likelihood_factor
 
-        def pairs(c: int) -> int:
-            return max(1, c * (c - 1) // 2)
-
-        return (pairs(self.fixed_likelihood_scale) / pairs(self.n_contexts)) ** 0.25
+        return likelihood_factor(self)
 
     @property
     def n_roll(self) -> int:

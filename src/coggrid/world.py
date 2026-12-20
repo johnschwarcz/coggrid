@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import ast
+import math
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
@@ -224,10 +225,11 @@ class EpisodeBatch:
                 return data[name] if name in data.files else None
 
             config = ast.literal_eval(_NumpyScalars().visit(ast.parse(str(data["_config"][0]), mode="eval")))
-            if "z_ref_dim" in config:  # its name in coggrid 0.5
-                config["fixed_z_scale"] = config.pop("z_ref_dim")
+            if "z_ref_dim" in config:  # coggrid 0.5: z_ref_dim = d held the phases' standard deviation at 1 / sqrt(d)
+                d = config.pop("z_ref_dim")
+                config["fixed_z_scale"] = None if d is None else 1 / math.sqrt(d)
             if "default_likelihood_offset" not in config:  # coggrid 0.5 and earlier: unshifted sinusoids, whose bias this restores exactly
-                config["default_likelihood_offset"] = likelihood._sinusoid_bias(CogGridConfig(**config))
+                config["default_likelihood_offset"] = likelihood._sinusoid_moments(CogGridConfig(**config))[0]
             return cls(
                 cfg=CogGridConfig(**config),
                 split=str(data["_split"][0]),  # type: ignore[arg-type]
