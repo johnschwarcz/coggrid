@@ -48,8 +48,6 @@ class _NumpyScalars(ast.NodeTransformer):
 
 
 def _from_older_versions(config: dict[str, Any]) -> dict[str, Any]:
-    """A config saved by coggrid 0.5 or earlier, as this version reads it: ``z_ref_dim = d`` becomes ``fixed_z_std = 1 / sqrt(d)``,
-    and the sinusoids, unshifted then, keep their own bias as ``likelihood_offset``, so the batch loads as it was drawn."""
     if "z_ref_dim" in config:
         d = config.pop("z_ref_dim")
         config["fixed_z_std"] = None if d is None else 1 / math.sqrt(d)
