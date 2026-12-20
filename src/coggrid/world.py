@@ -47,6 +47,17 @@ class _NumpyScalars(ast.NodeTransformer):
         return node
 
 
+def _from_older_versions(config: dict[str, Any]) -> dict[str, Any]:
+    """A config saved by coggrid 0.5 or earlier, as this version reads it: ``z_ref_dim = d`` becomes ``fixed_z_std = 1 / sqrt(d)``,
+    and the sinusoids, unshifted then, keep their own bias as ``likelihood_offset``, so the batch loads as it was drawn."""
+    if "z_ref_dim" in config:
+        d = config.pop("z_ref_dim")
+        config["fixed_z_std"] = None if d is None else 1 / math.sqrt(d)
+    if "likelihood_offset" not in config:
+        config["likelihood_offset"] = likelihood._sinusoid_moments(CogGridConfig(**config))[0]
+    return config
+
+
 def _default_embeddings(cfg: CogGridConfig, rng: np.random.Generator) -> tuple[np.ndarray, np.ndarray]:
     keys = likelihood.orthonormal_embeddings(cfg.n_vars, cfg.n_observations, cfg.embedding_dim, rng)
     queries = likelihood.orthonormal_embeddings(cfg.n_vars, cfg.n_observations, cfg.embedding_dim, rng)
@@ -224,14 +235,9 @@ class EpisodeBatch:
             def table(name: str) -> np.ndarray | None:
                 return data[name] if name in data.files else None
 
-            config = ast.literal_eval(_NumpyScalars().visit(ast.parse(str(data["_config"][0]), mode="eval")))
-            if "z_ref_dim" in config:  # coggrid 0.5: z_ref_dim = d held the phases' standard deviation at 1 / sqrt(d)
-                d = config.pop("z_ref_dim")
-                config["fixed_z_std"] = None if d is None else 1 / math.sqrt(d)
-            if "likelihood_offset" not in config:  # coggrid 0.5 and earlier: unshifted sinusoids, whose bias this restores exactly
-                config["likelihood_offset"] = likelihood._sinusoid_moments(CogGridConfig(**config))[0]
+            config = _NumpyScalars().visit(ast.parse(str(data["_config"][0]), mode="eval"))
             return cls(
-                cfg=CogGridConfig(**config),
+                cfg=CogGridConfig(**_from_older_versions(ast.literal_eval(config))),
                 split=str(data["_split"][0]),  # type: ignore[arg-type]
                 ctx_inds=data["ctx_inds"],
                 goal_ind=data["goal_ind"],

@@ -41,7 +41,7 @@ class CogGridConfig:
     fixed_logit_std: Optional. ``None`` (the default) leaves the logit a plain sum over the ``n_contexts * (n_contexts - 1) / 2`` pairs, so its standard
         deviation grows like ``sqrt(pairs)`` (about 1.6 at 2 contexts with the defaults) and observations get more deterministic as ``n_contexts`` grows.
         A number holds the logit's standard deviation at that number whatever ``n_contexts`` is, by scaling the sinusoids about their bias by
-        :attr:`likelihood_factor`, so that ``n_contexts`` can vary with the spread held fixed. ``likelihood_temp`` then has no effect.
+        :func:`~coggrid.likelihood.likelihood_factor`, so that ``n_contexts`` can vary with the spread held fixed. ``likelihood_temp`` then has no effect.
     likelihood_temp: Amplitude of the sinusoids; larger pushes the likelihood towards 0/1. No effect when ``fixed_logit_std`` is set.
     likelihood_freq: Number of periods in each sinusoid.
     likelihood_offset: The sinusoids' bias: their mean over the realizations and over the interaction phases of random embeddings.
@@ -133,15 +133,6 @@ class CogGridConfig:
     def z_factor(self) -> float:
         """Factor every interaction phase ``z = <key, query>`` is multiplied by: ``fixed_z_std * sqrt(embedding_dim)``, or 1.0 when ``fixed_z_std`` is ``None``."""
         return 1.0 if self.fixed_z_std is None else self.fixed_z_std * math.sqrt(self.embedding_dim)
-
-    @property
-    def likelihood_factor(self) -> float:
-        """Factor the sinusoids are scaled by about their bias, so that the logit's standard deviation is ``fixed_logit_std``; 1.0 when that is ``None``.
-        Computed exactly from the sinusoid's moments over the realizations and the phases of random embeddings (:func:`coggrid.likelihood.likelihood_factor`)."""
-        # Deferred: likelihood imports this module.
-        from .likelihood import likelihood_factor
-
-        return likelihood_factor(self)
 
     @property
     def n_roll(self) -> int:

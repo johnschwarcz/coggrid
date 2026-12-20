@@ -90,7 +90,7 @@ class TestFixedLikelihoodScale:
 
         assert sd(3, 0.5) < sd(3, 1.0) < sd(3, 2.0)
         assert sd(6, None) > 1.5 * sd(2, None)  # unfixed, the spread grows with the number of pairs
-        assert CogGridConfig().likelihood_factor == 1.0
+        assert likelihood.likelihood_factor(CogGridConfig()) == 1.0
 
     def test_temperature_no_longer_sets_the_spread(self):
         """With the scale fixed and no bias, the sinusoids are the same whatever likelihood_temp is."""

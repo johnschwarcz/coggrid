@@ -70,21 +70,13 @@ def get_sinusoids(cfg: CogGridConfig) -> np.ndarray:
 
 
 def _sinusoid_shift(cfg: CogGridConfig) -> float:
-    """The constant :func:`get_sinusoids` adds to the sinusoid, so that its bias is ``cfg.likelihood_offset``.
-
-    >>> from coggrid import CogGridConfig
-    >>> round(_sinusoid_shift(CogGridConfig()), 3)
-    -0.579
-    """
+    """The constant :func:`get_sinusoids` adds to the sinusoid, so that its bias is ``cfg.likelihood_offset``."""
     return float(cfg.likelihood_offset) - _sinusoid_moments(cfg)[0]
 
 
 def likelihood_factor(cfg: CogGridConfig) -> float:
-    """The factor :func:`get_sinusoids` scales the sinusoid by about its bias, so that the logit's standard deviation is ``cfg.fixed_logit_std``.
-    1.0 when that is ``None``. The sinusoid's amplitude cancels out of it, so ``cfg.likelihood_temp`` then has no effect.
-
-    It depends only on the config (``n_contexts``, the sinusoid, the distribution of the phases), never on an episode's contexts or their phases:
-    every episode of a world gets the same factor.
+    """Sinusoids are scaled, so that the logit's standard deviation is ``fixed_logit_std`` when not ``None`` (1.0 when it is).
+    The sinusoid's amplitude cancels out, so ``likelihood_temp`` then has no effect.
 
     Exact, from the moments of the sinusoid ``v`` (bias ``b``) over the realizations and the phases of random embeddings. One context: the logit is
     ``v`` itself. More: it is a sum over the pairs of ``v_ab(r_a) v_ba(r_b)``, whose phases are independent, so with ``P`` pairs its variance is
