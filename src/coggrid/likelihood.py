@@ -3,7 +3,7 @@ keys and queries computed when :class:`~coggrid.World` is built, p_obs__vals com
 
     orthonormal_embeddings  ->  keys, queries                                 (n_vars, n_obs, dim)
     get_sinusoids           ->  sinusoids                                     (n_realizations, n_roll)
-        likelihood_offset_value, likelihood_factor: the constant added to them, and the factor they are scaled by about their bias
+        likelihood_factor: the factor they are scaled by about their bias, when cfg.fixed_logit_std is set
     p_obs__vals             ->  p_obs__vals, interactions                     (batch_size, n_obs), (batch_size, n_obs, k)
     joint_likelihood        ->  P(obs = 1 | r) for every joint realization r  (batch_size, n_obs, R, ..., R)
     marginal_likelihood     ->  the same, averaged over the other variables   (batch_size, n_obs, n_ctx, R)
@@ -22,7 +22,6 @@ from .config import CogGridConfig
 __all__ = [
     "orthonormal_embeddings",
     "get_sinusoids",
-    "likelihood_offset_value",
     "likelihood_factor",
     "soft_roll",
     "p_obs__vals",
@@ -59,50 +58,46 @@ def orthonormal_embeddings(n_vars: int, n_observations: int, embedding_dim: int,
 def get_sinusoids(cfg: CogGridConfig) -> np.ndarray:
     """``(n_realizations, n_roll)``: row ``r`` is a sinusoid circularly shifted by ``r``.
     ``n_roll = 1 + 2 * n_realizations`` leaves the smoothing kernel room to wrap around instead of piling up at the edges.
-    Its bias is ``cfg.default_likelihood_offset`` (:func:`likelihood_offset_value` is the constant added) and, when ``cfg.fixed_likelihood_scale``
-    is set, it is scaled about that bias by :func:`likelihood_factor`.
+    Its bias is ``cfg.likelihood_offset``. When ``cfg.fixed_logit_std`` is set it is scaled about that bias by :func:`likelihood_factor`,
+    and ``cfg.likelihood_temp`` then has no effect.
     """
-    if cfg.fixed_likelihood_scale is None:
-        base = _raw_sinusoid(cfg) + likelihood_offset_value(cfg)
+    if cfg.fixed_logit_std is None:
+        base = _raw_sinusoid(cfg) + _sinusoid_shift(cfg)
     else:
         bias = _sinusoid_moments(cfg)[0]
-        base = likelihood_factor(cfg) * (_raw_sinusoid(cfg) - bias) + cfg.default_likelihood_offset
+        base = likelihood_factor(cfg) * (_raw_sinusoid(cfg) - bias) + cfg.likelihood_offset
     return np.stack([np.roll(base, r) for r in range(cfg.n_realizations)])
 
 
-def likelihood_offset_value(cfg: CogGridConfig) -> float:
-    """The constant :func:`get_sinusoids` adds to the sinusoid, so that its bias is ``cfg.default_likelihood_offset``.
-
-    The bias is the sinusoid's mean over the realizations, averaged over the interaction phases of independent random unit embeddings
-    (density proportional to ``(1 - z**2) ** ((embedding_dim - 3) / 2)``, times :attr:`~coggrid.CogGridConfig.z_factor`).
-    The realizations read only ``n_realizations`` consecutive slots of the ``n_roll = 2 R + 1`` (about half the cycle), and phases sit near 0,
-    where that half is mostly positive: unshifted, the bias is about +0.579 at the defaults, +0.33 per pair term, so the logit drifts upward
-    with the number of pairs. With a bias of 0 (the default) a pair's term has mean 0 over episodes and the logit does not drift; the
-    per-episode sum over pairs still spreads like a random walk (see ``fixed_likelihood_scale``).
+def _sinusoid_shift(cfg: CogGridConfig) -> float:
+    """The constant :func:`get_sinusoids` adds to the sinusoid, so that its bias is ``cfg.likelihood_offset``.
 
     >>> from coggrid import CogGridConfig
-    >>> round(likelihood_offset_value(CogGridConfig()), 3)
+    >>> round(_sinusoid_shift(CogGridConfig()), 3)
     -0.579
     """
-    return float(cfg.default_likelihood_offset) - _sinusoid_moments(cfg)[0]
+    return float(cfg.likelihood_offset) - _sinusoid_moments(cfg)[0]
 
 
 def likelihood_factor(cfg: CogGridConfig) -> float:
-    """The factor :func:`get_sinusoids` scales the sinusoid by about its bias, so that the logit's standard deviation is ``cfg.fixed_likelihood_scale``.
-    1.0 when that is ``None``.
+    """The factor :func:`get_sinusoids` scales the sinusoid by about its bias, so that the logit's standard deviation is ``cfg.fixed_logit_std``.
+    1.0 when that is ``None``. The sinusoid's amplitude cancels out of it, so ``cfg.likelihood_temp`` then has no effect.
+
+    It depends only on the config (``n_contexts``, the sinusoid, the distribution of the phases), never on an episode's contexts or their phases:
+    every episode of a world gets the same factor.
 
     Exact, from the moments of the sinusoid ``v`` (bias ``b``) over the realizations and the phases of random embeddings. One context: the logit is
     ``v`` itself. More: it is a sum over the pairs of ``v_ab(r_a) v_ba(r_b)``, whose phases are independent, so with ``P`` pairs its variance is
     ``P (E[v^2]^2 - b^4) + C (C - 1) (C - 2) b^2 (E_r[E_z v]^2 - b^2)``; the second term, from pairs that share a variable, vanishes without a bias.
 
     >>> from coggrid import CogGridConfig
-    >>> round(likelihood_factor(CogGridConfig(n_contexts=4, fixed_likelihood_scale=1.5)), 3)
+    >>> round(likelihood_factor(CogGridConfig(n_contexts=4, fixed_logit_std=1.5)), 3)
     0.622
     """
-    if cfg.fixed_likelihood_scale is None:
+    if cfg.fixed_logit_std is None:
         return 1.0
     _, var, var_r = _sinusoid_moments(cfg)  # of the unscaled sinusoid about its bias: over realizations and phases, and of its per-realization mean
-    target, b, c = float(cfg.fixed_likelihood_scale), float(cfg.default_likelihood_offset), cfg.n_contexts
+    target, b, c = float(cfg.fixed_logit_std), float(cfg.likelihood_offset), cfg.n_contexts
     if c == 1:
         return target / math.sqrt(var)
     pairs, shared = c * (c - 1) // 2, c * (c - 1) * (c - 2)
@@ -153,7 +148,7 @@ def soft_roll(phase: np.ndarray, sinusoids: np.ndarray) -> np.ndarray:
 def p_obs__vals(cfg: CogGridConfig, keys: np.ndarray, queries: np.ndarray, ctx_inds: np.ndarray, ctx_vals: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """``P(obs = 1 | ctx_vals)``, ``(batch_size, n_observations)``: the probabilities that generate the observations, and the ``interactions`` behind them.
     ``interactions``, ``(batch_size, n_observations, k)``, is the phase of each ordered pair of active variables, in the order ``(0,1), (1,0), (0,2), (2,0), ...``:
-    one variable's key dotted with the other's query, times ``cfg.z_factor`` when ``cfg.fixed_z_scale`` is set.
+    one variable's key dotted with the other's query, times ``cfg.z_factor`` when ``cfg.fixed_z_std`` is set.
     """
     ctx_inds = np.asarray(ctx_inds)
     if ctx_inds.shape[1] != cfg.n_contexts:
@@ -162,7 +157,7 @@ def p_obs__vals(cfg: CogGridConfig, keys: np.ndarray, queries: np.ndarray, ctx_i
     # Pairs per chunk: each holds n_obs x (sinusoid length or embedding width) numbers.
     chunk = max(1, _CHUNK_CELLS // (cfg.n_observations * max(cfg.n_roll, cfg.embedding_dim)))
     phases, index = _distinct_phases(keys, queries, ctx_inds, chunk)
-    if cfg.fixed_z_scale is not None:  # standard deviation fixed_z_scale rather than 1 / sqrt(embedding_dim)
+    if cfg.fixed_z_std is not None:  # standard deviation fixed_z_std rather than 1 / sqrt(embedding_dim)
         phases *= cfg.z_factor
     # Each distinct pair's outer vector, laid out (pair, realization, channel).
     outer_vecs = np.empty((phases.shape[0], cfg.n_realizations, phases.shape[1]))
