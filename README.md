@@ -10,8 +10,6 @@ A stationary POMDP for studying **compositional generalization in latent space**
 the environment and ideal-observer baselines from
 [arXiv:2603.27134](https://arxiv.org/abs/2603.27134).
 
-> **Sequential Bayesian inference is represented as navigating a latent space.**
-
 An example episode:
 <p align="center">
   <img src="https://raw.githubusercontent.com/johnschwarcz/coggrid/main/docs/images/episode_animation_1.gif" alt="An episode playing back: joint and naive posteriors, their difference, and the evidence stream" width="100%">
